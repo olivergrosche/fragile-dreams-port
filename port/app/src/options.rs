@@ -10,6 +10,8 @@ pub const EXPERIENCE: [u32; 5] = [1, 2, 4, 8, 16];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
+    /// Vor dem Spiel kommt das Startfenster (nur Windows).
+    pub start_window: bool,
     pub full_screen: bool,
     pub lines: u32,
     pub volume: u32,
@@ -28,6 +30,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Options {
+            start_window: true,
             full_screen: true,
             lines: 1440,
             volume: 100,
@@ -45,7 +48,7 @@ impl Default for Options {
 
 macro_rules! fields {
     ($each:ident) => {
-        $each!(full_screen lines volume camera_speed camera_invert tempo experience search_help touch_size touch_opacity)
+        $each!(start_window full_screen lines volume camera_speed camera_invert tempo experience search_help touch_size touch_opacity)
     };
 }
 

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use wii_disc::{DiscHeader, Error, extract_opened, load_key_file, open_image};
 use wii_library::{compile, compile::Toolchain, toolchain};
 
-type Step<T> = Result<T, String>;
+pub type Step<T> = Result<T, String>;
 
 const ID: &str = "R2GP99";
 /// Das main.dol, mit dem der Port geprüft ist: das europäische (FNV-1a).
@@ -35,13 +35,28 @@ pub fn needed(disc: &Path, data: &Path) -> bool {
 }
 
 /// (Das main.dol kommt beim Entpacken zuletzt: ohne es ist der Ordner nicht fertig.)
-fn has_game(disc: &Path) -> bool {
+pub fn has_game(disc: &Path) -> bool {
     disc.join("sys/main.dol").exists()
 }
 
-/// Richtet ein. `Ok(false)`: Der Spieler hat abgebrochen.
+/// Fängt mit der Einrichtung an, das Startfenster zeigt sie.
+#[cfg(windows)]
+pub fn begin(image: Option<PathBuf>, disc: &Path, data: &Path, hidden: bool) -> Step<std::thread::JoinHandle<Step<()>>> {
+    let (disc, data) = (disc.to_path_buf(), data.to_path_buf());
+    DONE.store(0, Relaxed);
+    *TEXT.lock().unwrap() = "";
+    std::thread::Builder::new().name("setup".into()).stack_size(64 << 20).spawn(move || prepare(image.as_deref(), &disc, &data, hidden)).map_err(|e| e.to_string())
+}
+
+/// Tausendstel, und was gerade geschieht.
+#[cfg(windows)]
+pub fn progress() -> (u32, &'static str) {
+    (DONE.load(Relaxed), *TEXT.lock().unwrap())
+}
+
+/// Richtet ohne Fenster ein. `Ok(false)`: Es fehlt ein Abbild.
+#[cfg(not(windows))]
 pub fn run(image: Option<PathBuf>, disc: &Path, data: &Path, hidden: bool) -> Step<bool> {
-    window::alone();
     let image = match image {
         // (Ein genanntes Abbild gilt auch, wenn schon ein Spiel da ist: So wechselt man es.)
         Some(image) => Some(image),
@@ -164,8 +179,6 @@ mod window {
         None
     }
 
-    pub fn alone() {}
-
     pub fn free_space(_: &std::path::Path) -> Option<u64> {
         None
     }
@@ -180,17 +193,11 @@ mod window {
 }
 
 #[cfg(windows)]
-mod window {
-    use super::{DONE, Step, TEXT};
+pub mod window {
     use crate::words::t;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::{CreateFontW, UpdateWindow};
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OPENFILENAMEW};
-    use windows_sys::Win32::UI::Controls::{ICC_PROGRESS_CLASS, INITCOMMONCONTROLSEX, InitCommonControlsEx, PBM_SETPOS, PBM_SETRANGE32};
-    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     pub fn wide(text: &str) -> Vec<u16> {
@@ -221,15 +228,16 @@ mod window {
 
     pub fn agrees(question: &str) -> bool {
         // SAFETY: zwei mit 0 beendete Texte.
-        unsafe { MessageBoxW(std::ptr::null_mut(), wide(question).as_ptr(), wide("Fragile Dreams").as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES }
+        unsafe { MessageBoxW(std::ptr::null_mut(), wide(question).as_ptr(), wide("Fragile Dreams").as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES }
     }
 
-    pub fn choose_image() -> Option<PathBuf> {
+    pub fn choose_image(owner: HWND) -> Option<PathBuf> {
         let title = wide(t("Fragile Dreams: Wähle dein Disc-Abbild", "Fragile Dreams: choose your disc image"));
         let filter = wide(&format!("{}\0*.rvz;*.wia;*.wbfs;*.iso;*.ciso\0", t("Wii-Abbilder", "Wii disc images")));
         let mut file = vec![0u16; 4096];
         let mut ask = OPENFILENAMEW {
             lStructSize: size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: owner,
             lpstrFilter: filter.as_ptr(),
             lpstrFile: file.as_mut_ptr(),
             nMaxFile: file.len() as u32,
@@ -244,63 +252,6 @@ mod window {
             use std::os::windows::ffi::OsStringExt;
             std::ffi::OsString::from_wide(&file[..end]).into()
         })
-    }
-
-    static CLOSED: AtomicBool = AtomicBool::new(false);
-
-    unsafe extern "system" fn handle(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-        if message == WM_CLOSE {
-            CLOSED.store(true, Relaxed);
-            return 0;
-        }
-        // SAFETY: Windows' eigene Werte weitergegeben.
-        unsafe { DefWindowProcW(window, message, w, l) }
-    }
-
-    /// Zeigt den Fortschritt, solange `work` läuft (`hidden`: ein Testlauf, das Fenster liegt neben dem Bildschirm). Schließt der Spieler das Fenster, endet das Programm; Angefangenes kommt beim nächsten Start neu.
-    pub fn show_while(hidden: bool, work: impl FnOnce() -> Step<()> + Send + 'static) -> Step<bool> {
-        let working = std::thread::Builder::new().name("setup".into()).stack_size(64 << 20).spawn(work).map_err(|e| e.to_string())?;
-        // SAFETY: ein gewöhnliches Fenster, das nur dieser Thread anfasst; alle Texte leben bis zum Ende der Funktion.
-        unsafe {
-            let module = GetModuleHandleW(std::ptr::null());
-            let class = wide("FragileDreamsSetup");
-            InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_PROGRESS_CLASS });
-            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(handle), hInstance: module, lpszClassName: class.as_ptr(), hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW), hbrBackground: 16 as _, ..std::mem::zeroed() });
-            // In der Größe, die der Spieler für Windows eingestellt hat.
-            let dpi = GetDpiForSystem() as i32;
-            let s = |points: i32| points * dpi / 96;
-            let (width, height) = (s(520), s(150));
-            let (x, y) = (if hidden { -4000 } else { (GetSystemMetrics(SM_CXSCREEN) - width) / 2 }, (GetSystemMetrics(SM_CYSCREEN) - height) / 2);
-            let make = |class: &[u16], text: &str, style: u32, [x, y, w, h]: [i32; 4], parent: HWND| CreateWindowExW(0, class.as_ptr(), wide(text).as_ptr(), style, x, y, w, h, parent, std::ptr::null_mut(), module, std::ptr::null());
-            let window = make(&class, t("Fragile Dreams wird eingerichtet", "Setting up Fragile Dreams"), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, [x, y, width, height], std::ptr::null_mut());
-            let label = make(&wide("STATIC"), "", WS_CHILD | WS_VISIBLE, [s(20), s(20), width - s(60), s(24)], window);
-            let bar = make(&wide("msctls_progress32"), "", WS_CHILD | WS_VISIBLE, [s(20), s(52), width - s(60), s(22)], window);
-            let font = CreateFontW(-s(14), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
-            SendMessageW(label, WM_SETFONT, font as usize, 1);
-            SendMessageW(bar, PBM_SETRANGE32, 0, 1000);
-            ShowWindow(window, if hidden { SW_SHOWNOACTIVATE } else { SW_SHOW });
-            UpdateWindow(window);
-            let mut shown = "";
-            while !working.is_finished() {
-                let mut message = std::mem::zeroed();
-                while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                    TranslateMessage(&message);
-                    DispatchMessageW(&message);
-                }
-                if CLOSED.load(Relaxed) {
-                    return Ok(false);
-                }
-                let text = *TEXT.lock().unwrap();
-                if text != shown {
-                    shown = text;
-                    SetWindowTextW(label, wide(text).as_ptr());
-                }
-                SendMessageW(bar, PBM_SETPOS, DONE.load(Relaxed) as usize, 0);
-                std::thread::sleep(std::time::Duration::from_millis(30));
-            }
-            DestroyWindow(window);
-        }
-        working.join().unwrap_or_else(|_| Err(t("Die Einrichtung ist abgestürzt, siehe log.txt.", "The setup crashed, see log.txt.").into())).map(|()| true)
     }
 }
 

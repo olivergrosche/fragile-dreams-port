@@ -3,7 +3,7 @@
 # The result contains your game's translated code: it is for your own devices only, do not share it.
 set -euo pipefail; unset MSYS_NO_PATHCONV
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$ROOT/port"; . android/env.sh
-VERSION=${VERSION:-0.2.0}; CODE=${CODE:-7}; LIBS="${FD_LIBS:-$ROOT/android-libs}"; DRIVER="${FD_DRIVER:-$ROOT/treiber/v39}"
+VERSION=${VERSION:-0.3.0}; CODE=${CODE:-8}; LIBS="${FD_LIBS:-$ROOT/android-libs}"; DRIVER="${FD_DRIVER:-$ROOT/treiber/v39}"
 KS="${FD_KEYSTORE:-$LIBS/fd.keystore}"; PASS="${FD_KEYSTORE_PASS:-fragiledreams}"
 BT="$(cygpath -u "$SDK")/build-tools/${BUILD_TOOLS:-35.0.0}"; JAR="$SDK/platforms/android-35/android.jar"
 [ -n "${JAVA_HOME:-}" ] && export PATH="$(cygpath -u "$JAVA_HOME")/bin:$PATH"
