@@ -1,0 +1,30 @@
+[package]
+name = "wii-hw"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+wii-game = { path = "../game" }
+wii-runtime = { path = "../runtime" }
+wii-disc = { path = "../disc" }
+wii-gx = { path = "../gx" }
+wii-hd = { path = "../hd" }
+wii-audio = { path = "../audio" }
+wii-perf = { path = "../perf" }
+# Riivolution's XML, for the mods turned on (`src/riivolution.rs`).
+roxmltree = "0.21"
+
+[dev-dependencies]
+wii-game = { path = "../game", features = ["galaxy2"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Time"] }
+
+[target.'cfg(unix)'.dependencies]
+# macOS and Linux: the player's time zone, and catching faults for the crash report.
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSProcessInfo", "NSString"] }

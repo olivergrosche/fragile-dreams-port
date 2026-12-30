@@ -1,0 +1,16 @@
+[package]
+name = "wii-presence"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Discord Rich Presence over Discord's local IPC, on a thread of its own, with no outside crates"
+
+[features]
+# What only Super Mario Galaxy 2 has.
+galaxy2 = ["wii-game/galaxy2"]
+
+[dependencies]
+wii-game = { path = "../game" }
+
+[dev-dependencies]
+wii-game = { path = "../game", features = ["galaxy2"] }

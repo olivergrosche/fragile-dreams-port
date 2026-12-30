@@ -1,0 +1,10 @@
+[package]
+name = "fd-code"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+wii-dol.workspace = true
+wii-library.workspace = true
+wii-recomp.workspace = true

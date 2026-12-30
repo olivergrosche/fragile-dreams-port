@@ -1,0 +1,14 @@
+[package]
+name = "wii-gx"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "The Wii graphics command stream: register state, vertex and texture decoding, per-frame draw lists"
+
+[dependencies]
+wii-game = { path = "../game" }
+wii-runtime = { path = "../runtime" }
+wii-hd = { path = "../hd" }
+
+[dev-dependencies]
+wii-game = { path = "../game", features = ["galaxy2"] }

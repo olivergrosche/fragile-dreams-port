@@ -1,0 +1,10 @@
+[package]
+name = "wii-game"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "What a recomp says of its game to the rest of the runtime"
+
+[features]
+# The game is Super Mario Galaxy 2 until another is said: for the tests, which come from its recomp.
+galaxy2 = []

@@ -1,0 +1,59 @@
+name: CI
+
+# Everything that needs no copy of a game: the tests, with and without what only Super Mario Galaxy 2 has, and, with an
+# executable made for it, the way from a game's code to a library that runs.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Nothing of a game
+        run: |
+          ! git ls-files | grep -iE '\.(dol|rso|rel|sel|cpk|arc|iso|wbfs|rvz|wia|ciso|wad|dds)$'
+
+  test:
+    runs-on: ubuntu-latest
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/sdl3
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - name: As a recomp of another game has it
+        run: cargo check --workspace --locked
+      - run: cargo test --workspace --locked
+      - name: With what only Super Mario Galaxy 2 has
+        run: cargo test --locked -p wii-look -p wii-presence -p wii-input -p wii-render --features wii-look/galaxy2,wii-presence/galaxy2,wii-input/galaxy2,wii-render/galaxy2
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-rust
+      - run: cargo check --workspace --locked
+      - name: A game's code, with the compiler the player downloads
+        run: WII_FETCH=1 cargo test --locked -p wii-library

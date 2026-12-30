@@ -1,0 +1,9 @@
+[package]
+name = "wii-recomp"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+wii-dol = { path = "../dol" }
+wii-ppc = { path = "../ppc" }

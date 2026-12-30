@@ -1,0 +1,17 @@
+[package]
+name = "wii-library"
+description = "Compiles a game's translated code into a library on the player's machine, downloading the Rust compiler if there is none, and opens it"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+wii-recomp = { path = "../recomp" }
+wii-runtime = { path = "../runtime" }
+recomp-update = { git = "https://github.com/adriadam10/recomp-update", tag = "v0.1.0" }
+libloading = "0.9"
+liblzma = { version = "0.4", default-features = false, features = ["static"] }
+tar = { version = "0.4", default-features = false }
+
+[dev-dependencies]
+wii-dol = { path = "../dol" }

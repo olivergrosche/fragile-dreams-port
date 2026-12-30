@@ -1,0 +1,14 @@
+[package]
+name = "wii-settings"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Settings schema shared by the launcher and the game runtime"
+
+[dependencies]
+wii-game = { path = "../game" }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSLocale", "NSArray", "NSString"] }

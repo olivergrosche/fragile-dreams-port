@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["code", "app", "android"]
+default-members = ["code", "app"]
+
+[workspace.package]
+edition = "2024"
+version = "0.2.0"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+wii-audio = { path = "../recomp-wii/crates/audio" }
+wii-disc = { path = "../recomp-wii/crates/disc" }
+wii-dol = { path = "../recomp-wii/crates/dol" }
+wii-game = { path = "../recomp-wii/crates/game" }
+wii-hw = { path = "../recomp-wii/crates/hw" }
+wii-input = { path = "../recomp-wii/crates/input" }
+wii-library = { path = "../recomp-wii/crates/library" }
+wii-recomp = { path = "../recomp-wii/crates/recomp" }
+wii-render = { path = "../recomp-wii/crates/render" }
+wii-runtime = { path = "../recomp-wii/crates/runtime" }
+wii-settings = { path = "../recomp-wii/crates/settings" }
+
+[profile.release]
+debug = 1
+codegen-units = 16

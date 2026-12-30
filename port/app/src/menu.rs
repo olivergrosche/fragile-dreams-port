@@ -1,0 +1,345 @@
+//! Das Komfort-Menü im Spiel: F2, beide Sticks gedrückt, auf dem Tablet ≡ oder die Zurück-Geste.
+
+use crate::options::{EXPERIENCE, LINES, Options};
+use crate::save::{self, Saving};
+use crate::words::t;
+use egui::epaint::{ImageData, Primitive};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Rounding, Stroke, pos2, vec2};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering::Relaxed;
+use wii_render::pause::{Input, PauseMenu, Pointer, PointerButton, Triangles, Update};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Row {
+    Back,
+    SaveNow,
+    FullScreen,
+    Lines,
+    Volume,
+    CameraSpeed,
+    CameraInvert,
+    Tempo,
+    Experience,
+    SearchHelp,
+    TouchSize,
+    TouchOpacity,
+    Quit,
+}
+
+const SAVED: [[&str; 2]; 5] = [
+    ["Gespeichert auf Platz 1.", "Saved in slot 1."],
+    ["Gespeichert auf Platz 2.", "Saved in slot 2."],
+    ["Gespeichert auf Platz 3.", "Saved in slot 3."],
+    ["Gespeichert auf Platz 4.", "Saved in slot 4."],
+    ["Gespeichert auf Platz 5.", "Saved in slot 5."],
+];
+
+const PHONE: bool = cfg!(target_os = "android");
+
+fn rows() -> impl Iterator<Item = Row> {
+    use Row::*;
+    [Back, SaveNow, FullScreen, Lines, Volume, CameraSpeed, CameraInvert, Tempo, Experience, SearchHelp, TouchSize, TouchOpacity, Quit]
+        .into_iter()
+        .filter(|row| match row {
+            FullScreen => !PHONE,
+            TouchSize | TouchOpacity => PHONE,
+            _ => true,
+        })
+}
+
+/// Der nächste Wert einer Liste, `up` aufwärts; am Ende bleibt er.
+fn step(list: &[u32], value: u32, up: bool) -> u32 {
+    let at = list.iter().position(|&v| v == value).unwrap_or(0);
+    list[if up { (at + 1).min(list.len() - 1) } else { at.saturating_sub(1) }]
+}
+
+fn slide(value: u32, by: u32, least: u32, most: u32, up: bool) -> u32 {
+    if up { (value + by).min(most) } else { value.saturating_sub(by).max(least) }
+}
+
+impl Row {
+    fn label(self) -> &'static str {
+        match self {
+            Row::Back => t("Zurück zum Spiel", "Back to the game"),
+            Row::SaveNow => t("Jetzt speichern", "Save now"),
+            Row::FullScreen => t("Vollbild", "Full screen"),
+            Row::Lines => t("Auflösung", "Resolution"),
+            Row::Volume => t("Lautstärke", "Volume"),
+            Row::CameraSpeed => t("Kameratempo", "Camera speed"),
+            Row::CameraInvert => t("Kamera hoch/runter umkehren", "Invert camera up/down"),
+            Row::Tempo => t("Spieltempo", "Game speed"),
+            Row::Experience => t("Erfahrung", "Experience"),
+            Row::SearchHelp => t("Suchhilfe", "Search help"),
+            Row::TouchSize => t("Größe der Knöpfe", "Button size"),
+            Row::TouchOpacity => t("Deckkraft der Knöpfe", "Button opacity"),
+            Row::Quit => t("Spiel beenden", "Quit the game"),
+        }
+    }
+
+    /// Ein Satz dazu, unten im Menü.
+    fn hint(self) -> &'static str {
+        match self {
+            Row::Back | Row::FullScreen | Row::Volume | Row::TouchSize | Row::TouchOpacity | Row::Lines => "",
+            Row::SaveNow => match save::saving() {
+                Saving::Idle => t("Eigener Platz. Du startest dort am letzten Eingang.", "Its own slot. You start there at the last entrance."),
+                Saving::Asked(_) | Saving::Reading(_) | Saving::Writing(..) => t("Speichert, sobald das Spiel weiterläuft …", "Saves as soon as the game goes on …"),
+                Saving::Done(slot) => SAVED[slot.clamp(1, 5) as usize - 1][usize::from(t("de", "en") == "en")],
+                Saving::NotNow => t("Das geht gerade nicht: nur, wenn du dich frei bewegen kannst.", "Not possible now: only while you can move freely."),
+                Saving::Full => t("Alle fünf Plätze sind belegt. Lösche im Spiel einen.", "All five slots are taken. Delete one in the game."),
+                Saving::Failed => t("Das hat nicht geklappt. Bitte am Lagerfeuer speichern.", "That did not work. Please save at a campfire."),
+            },
+            Row::Experience => t("So viel mehr bringt jeder besiegte Gegner.", "How much more each beaten enemy brings."),
+            Row::CameraSpeed | Row::CameraInvert => t("Für Controller und Touch.", "For gamepad and touch."),
+            Row::Tempo => t("Alles läuft doppelt so schnell, auch die Filme.", "Everything runs twice as fast, the films too."),
+            Row::SearchHelp => t("So laut hörst du das Gesuchte. Plötzlich still: Du stehst davor.", "How loud what you seek is. Suddenly quiet: it is right there."),
+            Row::Quit => t("Nicht Gespeichertes geht verloren.", "What is not saved is lost."),
+        }
+    }
+
+    fn value(self, o: &Options) -> String {
+        let on = |on: bool| if on { t("An", "On") } else { t("Aus", "Off") }.to_string();
+        match self {
+            Row::Back | Row::SaveNow | Row::Quit => String::new(),
+            Row::FullScreen => on(o.full_screen),
+            Row::Lines => format!("{} {}", o.lines, t("Zeilen", "lines")),
+            Row::Volume => format!("{} %", o.volume),
+            Row::CameraSpeed => format!("{} %", o.camera_speed),
+            Row::CameraInvert => on(o.camera_invert),
+            Row::Tempo => format!("{}×", o.tempo),
+            Row::Experience => format!("{}×", o.experience),
+            Row::SearchHelp => on(o.search_help),
+            Row::TouchSize => format!("{} %", o.touch_size),
+            Row::TouchOpacity => format!("{} %", o.touch_opacity),
+        }
+    }
+
+    fn change(self, o: &mut Options, up: bool) {
+        match self {
+            Row::Back | Row::SaveNow | Row::Quit => {}
+            Row::FullScreen => o.full_screen = !o.full_screen,
+            Row::Lines => o.lines = step(&LINES, o.lines, up),
+            Row::Volume => o.volume = slide(o.volume, 10, 0, 100, up),
+            Row::CameraSpeed => o.camera_speed = slide(o.camera_speed, 10, 30, 200, up),
+            Row::CameraInvert => o.camera_invert = !o.camera_invert,
+            Row::Tempo => o.tempo = step(&[1, 2], o.tempo, up),
+            Row::Experience => o.experience = step(&EXPERIENCE, o.experience, up),
+            Row::SearchHelp => o.search_help = !o.search_help,
+            Row::TouchSize => o.touch_size = slide(o.touch_size, 10, 60, 160, up),
+            Row::TouchOpacity => o.touch_opacity = slide(o.touch_opacity, 10, 20, 100, up),
+        }
+    }
+}
+
+pub struct Menu {
+    data: PathBuf,
+    mute: bool,
+    /// Ein Testlauf: Sein Fenster bleibt neben dem Bildschirm.
+    hidden: bool,
+    options: Options,
+    open: bool,
+    at: usize,
+    last: wii_input::Nav,
+    ctx: egui::Context,
+    /// Die Schriftzeichen, wie egui sie nach und nach anlegt.
+    letters: (Vec<u8>, [usize; 2]),
+    /// Wo die Zeilen zuletzt standen.
+    places: Vec<Rect>,
+    clicks: Vec<Pos2>,
+}
+
+impl Menu {
+    pub fn new(data: PathBuf, options: Options, mute: bool, hidden: bool) -> Menu {
+        Menu { data, mute, hidden, options, open: false, at: 0, last: Default::default(), ctx: egui::Context::default(), letters: (Vec::new(), [0; 2]), places: Vec::new(), clicks: Vec::new() }
+    }
+
+    /// Wählt oder ändert die Zeile und sagt, ob das Spiel enden soll.
+    fn act(&mut self, row: Row, up: bool, chosen: bool) -> bool {
+        match row {
+            Row::Back if chosen => self.open = false,
+            // (Das Spiel steht, solange das Menü offen ist: Es speichert danach.)
+            Row::SaveNow if chosen => {
+                save::save_now(&self.data);
+                self.open = false;
+            }
+            Row::Quit => return chosen,
+            _ => row.change(&mut self.options, up),
+        }
+        false
+    }
+
+    fn draw(&mut self, size: [f32; 2], pixels_per_point: f32) -> (Vec<Triangles>, bool) {
+        let [w, h] = size.map(|v| v / pixels_per_point);
+        let all: Vec<Row> = rows().collect();
+        let Menu { ctx, options, at, places, .. } = self;
+        let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, h))), max_texture_side: Some(2048), ..Default::default() };
+        // (Nicht als Vergrößerung: Die rechnete egui in die Größe des Schirms ein, und der Rand schnitte das Menü ab.)
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(pixels_per_point);
+        let output = ctx.run(input, |ctx| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            // Nachtblau und Mondlicht.
+            let (gold, blue, pale) = (Color32::from_rgb(214, 190, 120), Color32::from_rgb(142, 184, 226), Color32::from_rgb(226, 232, 230));
+            painter.rect_filled(Rect::from_min_size(Pos2::ZERO, vec2(w, h)), Rounding::ZERO, Color32::from_black_alpha(140));
+            let s = (h / 720.0).max(0.45);
+            let width = (640.0 * s).max(w * 0.42).min(w * 0.92);
+            let head = 58.0 * s;
+            let foot = 48.0 * s;
+            let row = ((h * 0.94 - head - foot) / all.len() as f32).min(44.0 * s);
+            let tall = head + foot + row * all.len() as f32;
+            let panel = Rect::from_center_size(pos2(w / 2.0, h / 2.0), vec2(width, tall));
+            painter.rect(panel, Rounding::same(6.0 * s), Color32::from_rgba_unmultiplied(16, 22, 40, 240), Stroke::new(2.0 * s, gold));
+            painter.text(panel.min + vec2(22.0 * s, head * 0.5), Align2::LEFT_CENTER, t("Einstellungen", "Settings"), FontId::proportional(28.0 * s), gold);
+            places.clear();
+            for (i, &item) in all.iter().enumerate() {
+                let place = Rect::from_min_size(panel.min + vec2(10.0 * s, head + row * i as f32), vec2(width - 20.0 * s, row));
+                places.push(place);
+                let here = i == *at;
+                if here {
+                    painter.rect_filled(place.shrink2(vec2(0.0, 1.5 * s)), Rounding::same(4.0 * s), Color32::from_rgb(40, 56, 92));
+                }
+                let font = FontId::proportional((row * 0.52).min(22.0 * s));
+                painter.text(place.left_center() + vec2(14.0 * s, 0.0), Align2::LEFT_CENTER, item.label(), font.clone(), if here { Color32::WHITE } else { pale });
+                let value = item.value(options);
+                if !value.is_empty() {
+                    let middle = pos2(place.max.x - width * 0.19, place.center().y);
+                    painter.text(middle, Align2::CENTER_CENTER, value, font.clone(), blue);
+                    let color = if here { blue } else { blue.gamma_multiply(0.4) };
+                    for side in [-1.0_f32, 1.0] {
+                        let tip = middle + vec2(side * width * 0.165, 0.0);
+                        let back = -side * row * 0.2;
+                        painter.add(egui::Shape::convex_polygon(vec![tip, tip + vec2(back, -row * 0.18), tip + vec2(back, row * 0.18)], color, Stroke::NONE));
+                    }
+                }
+            }
+            let hint = all.get(*at).map_or("", |row| row.hint());
+            painter.text(pos2(panel.center().x, panel.max.y - foot * 0.5), Align2::CENTER_CENTER, hint, FontId::proportional((15.0 * s).max(9.0)), pale.gamma_multiply(0.8));
+        });
+        let mut new_letters = false;
+        for (_, delta) in &output.textures_delta.set {
+            let ImageData::Font(image) = &delta.image else { continue };
+            let bytes = image.pixels.iter().map(|&v| (v.clamp(0.0, 1.0).powf(0.55) * 255.0).round() as u8);
+            match delta.pos {
+                None => self.letters = (bytes.collect(), image.size),
+                Some([x, y]) => {
+                    let wide = self.letters.1[0];
+                    for (i, byte) in bytes.enumerate() {
+                        self.letters.0[(y + i / image.size[0]) * wide + x + i % image.size[0]] = byte;
+                    }
+                }
+            }
+            new_letters = true;
+        }
+        let triangles = self.ctx.tessellate(output.shapes, output.pixels_per_point).into_iter().filter_map(|clipped| {
+            let Primitive::Mesh(mesh) = clipped.primitive else { return None };
+            let p = pixels_per_point;
+            let clip = clipped.clip_rect;
+            Some(Triangles {
+                clip: [clip.min.x * p, clip.min.y * p, clip.max.x * p, clip.max.y * p],
+                vertices: mesh.vertices.iter().map(|v| ([v.pos.x * p, v.pos.y * p], [v.uv.x, v.uv.y], v.color.to_srgba_unmultiplied())).collect(),
+                indices: mesh.indices,
+            })
+        });
+        (triangles.collect(), new_letters)
+    }
+}
+
+impl PauseMenu for Menu {
+    fn is_open(&self) -> bool {
+        self.open || save::UNSEEN.load(Relaxed)
+    }
+
+    fn open(&mut self, open: bool) {
+        self.open = open;
+        if open && !save::UNSEEN.load(Relaxed) {
+            save::forget_the_old();
+        }
+        save::UNSEEN.store(false, Relaxed);
+        self.clicks.clear();
+        // Was beim Öffnen gehalten wird, ist noch keine Wahl.
+        self.last = wii_input::Nav { up: true, down: true, left: true, right: true, accept: true, back: true, ..Default::default() };
+    }
+
+    fn pointer(&mut self, pointer: Pointer) {
+        if let Pointer::Button { at, button: PointerButton::Primary, down: true } = pointer {
+            self.clicks.push(pos2(at[0], at[1]));
+        }
+    }
+
+    fn bars(&self) -> Option<u32> {
+        crate::qol::bars()
+    }
+
+    fn update(&mut self, input: Input) -> Update {
+        if save::UNSEEN.load(Relaxed) {
+            self.open(true);
+            self.at = rows().position(|row| row == Row::SaveNow).unwrap_or(0);
+        }
+        let before = self.options.clone();
+        let last = std::mem::replace(&mut self.last, input.nav);
+        let nav = input.nav;
+        let all: Vec<Row> = rows().collect();
+        let mut quit = false;
+        if nav.up && !last.up {
+            self.at = (self.at + all.len() - 1) % all.len();
+        }
+        if nav.down && !last.down {
+            self.at = (self.at + 1) % all.len();
+        }
+        for (now, was, up, chosen) in [(nav.left, last.left, false, false), (nav.right, last.right, true, false), (nav.accept, last.accept, true, true)] {
+            if now && !was {
+                quit |= self.act(all[self.at], up, chosen);
+            }
+        }
+        if nav.back && !last.back {
+            self.open = false;
+        }
+        for click in std::mem::take(&mut self.clicks) {
+            let Some(i) = self.places.iter().position(|place| place.contains(click)) else { continue };
+            self.at = i;
+            // Rechts der Wert: links davon kleiner, sonst größer. Zeilen ohne Wert gelten ganz.
+            let place = self.places[i];
+            let up = click.x >= place.max.x - (place.width() + 20.0) * 0.19;
+            quit |= self.act(all[i], up, true);
+        }
+        let mut update = Update { quit, ..Update::default() };
+        if self.options != before {
+            self.options.apply(self.mute);
+            self.options.save(&self.data);
+            let (was, now) = (before.settings(), self.options.settings());
+            update.changed = Some(Box::new((was, now)));
+            update.cover = (!self.hidden && self.options.full_screen != before.full_screen).then_some(self.options.full_screen);
+        }
+        if !self.open {
+            return update;
+        }
+        let (triangles, new_letters) = self.draw(input.size, input.pixels_per_point);
+        update.triangles = triangles;
+        update.picture = new_letters.then(|| self.letters.clone());
+        update
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_stop_at_their_ends_and_every_row_can_be_drawn() {
+        let mut o = Options::default();
+        for _ in 0..20 {
+            Row::Volume.change(&mut o, false);
+            Row::Lines.change(&mut o, true);
+            Row::Experience.change(&mut o, true);
+        }
+        assert_eq!((o.volume, o.lines, o.experience), (0, 2160, 16));
+        let mut menu = Menu::new(std::env::temp_dir(), o, true, true);
+        menu.open(true);
+        let (triangles, letters) = menu.draw([1920.0, 1080.0], 2.0);
+        assert!(letters && !triangles.is_empty() && menu.places.len() == rows().count());
+        // Nichts wird abgeschnitten, und nichts liegt daneben.
+        let (triangles, _) = menu.draw([1920.0, 1200.0], 1.5);
+        for part in &triangles {
+            assert!(part.clip[2] >= 1919.0 && part.clip[3] >= 1199.0, "{:?}", part.clip);
+            assert!(part.vertices.iter().all(|(at, ..)| at[0] <= 1922.0 && at[1] <= 1202.0));
+        }
+    }
+}

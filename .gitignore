@@ -1,0 +1,16 @@
+# Yours: the game, its translated code, saves, keys and builds. Never in Git.
+target/
+/data/
+/game/
+/work/
+/android-libs/
+/treiber/
+*.apk
+*.keystore
+*.code
+*.rvz
+*.wia
+*.iso
+*.wbfs
+*.ciso
+common-key.bin
