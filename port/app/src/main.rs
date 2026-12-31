@@ -190,6 +190,7 @@ fn play() -> AnyResult<()> {
     boot::setup(mem, &boot::BootImage { boot_bin: &boot_bin, bi2_bin: &bi2_bin, fst_bin: &fst_bin, ios_version });
     code::load(&data.join("code"))?;
     let _ = wii_hw::EXIT.set(wii_render::exit);
+    aim::LEAVE_THE_MOUSE.store(o.hidden, std::sync::atomic::Ordering::Relaxed);
     wii_render::pause::set_pause_menu(Box::new(menu::Menu::new(data.clone(), o.comfort.clone(), o.mute, o.hidden)));
     let (display, mut sink) = wii_render::create(window(&o))?;
     // Die Sprache der Konsole wählt die Texte: 1 Englisch, 2 Deutsch.

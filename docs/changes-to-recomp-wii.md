@@ -14,6 +14,7 @@ The folder `recomp-wii` is [adriadam10/recomp-wii](https://github.com/adriadam10
   over the game; a test window beside the screen
 - `input`, `render`: touch controls for a game without Galaxy's pictures (the left half of the screen walks, the right one looks),
   with buttons that stay pressed, a cross for the game's menus and a menu button; simulated pads, keys and fingers for tests
+- `input`: tells whether the first player's real Wii Remote is what is played on now
 - Left out: nothing but `.git` and `target`; `CLAUDE.md`, a link to `AGENTS.md` there, is a copy here
 
 To see them all: `git diff --no-index` between a clone of the original at that commit and this folder.

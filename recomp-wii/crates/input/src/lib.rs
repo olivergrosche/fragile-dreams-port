@@ -2085,6 +2085,11 @@ pub fn device() -> Device {
     with_host(|h| h.tracker.device())
 }
 
+/// The first player's real Wii Remote is what is played on now.
+pub fn a_real_remote_leads() -> bool {
+    with_host(|h| h.real_leads())
+}
+
 /// The buttons prompts should show now, by the prompt setting and the device in use.
 pub fn prompts() -> Prompts {
     with_host(|h| h.prompts())

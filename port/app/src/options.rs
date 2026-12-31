@@ -17,6 +17,10 @@ pub struct Options {
     pub volume: u32,
     pub camera_speed: u32,
     pub camera_invert: bool,
+    pub free_walk: bool,
+    pub shooter: bool,
+    /// Eine echte Wii-Fernbedienung: 0 aus, 1 mit der Sensorleiste unter, 2 über dem Bild.
+    pub wii_remote: u32,
     pub tempo: u32,
     /// So viele Punkte statt einem.
     pub experience: u32,
@@ -36,6 +40,9 @@ impl Default for Options {
             volume: 100,
             camera_speed: 100,
             camera_invert: false,
+            free_walk: false,
+            shooter: false,
+            wii_remote: 0,
             tempo: 1,
             experience: 1,
             search_help: false,
@@ -48,7 +55,7 @@ impl Default for Options {
 
 macro_rules! fields {
     ($each:ident) => {
-        $each!(start_window full_screen lines volume camera_speed camera_invert tempo experience search_help touch_size touch_opacity)
+        $each!(start_window full_screen lines volume camera_speed camera_invert free_walk shooter wii_remote tempo experience search_help touch_size touch_opacity)
     };
 }
 
@@ -72,6 +79,7 @@ impl Options {
         options.volume = options.volume.min(100);
         options.camera_speed = options.camera_speed.clamp(30, 200);
         options.tempo = options.tempo.clamp(1, 2);
+        options.wii_remote = options.wii_remote.min(2);
         options.touch_size = options.touch_size.clamp(60, 160);
         options.touch_opacity = options.touch_opacity.clamp(20, 100);
         options
@@ -101,6 +109,8 @@ impl Options {
         sound::set_volume(if mute { 0.0 } else { self.volume as f32 / 100.0 });
         aim::CAMERA_SPEED.store(self.camera_speed, Relaxed);
         aim::CAMERA_INVERT.store(self.camera_invert, Relaxed);
+        aim::FREE_WALK.store(self.free_walk, Relaxed);
+        aim::SHOOTER.store(self.shooter, Relaxed);
         qol::EXPERIENCE.store(self.experience, Relaxed);
         qol::SEARCH_HELP.store(self.search_help, Relaxed);
         sound::set_speed(self.tempo);
@@ -122,6 +132,12 @@ impl Options {
         all.graphics.frame_interpolation = false;
         (all.display.width, all.display.height) = (1600, 900);
         all.input = keys::settings();
+        if self.wii_remote > 0 {
+            all.input.wii_remote = true;
+            // (Fest auf der Maus dürfte die Fernbedienung nicht zeigen.)
+            all.input.pointer_source = wii_settings::PointerSource::Auto;
+            all.input.sensor_bar = if self.wii_remote == 2 { wii_settings::SensorBar::Above } else { wii_settings::SensorBar::Below };
+        }
         all.input.touch_size = self.touch_size as f32 / 100.0;
         all.input.touch_opacity = self.touch_opacity as f32 / 100.0;
         if self.always_touch {
@@ -137,7 +153,7 @@ mod tests {
 
     #[test]
     fn what_is_written_is_read_again_and_nonsense_is_not() {
-        let options = Options { tempo: 2, experience: 8, volume: 30, ..Options::default() };
+        let options = Options { tempo: 2, free_walk: true, wii_remote: 2, experience: 8, volume: 30, ..Options::default() };
         assert_eq!(Options::parse(&options.text()), options);
         assert_eq!(Options::parse("tempo = 0\nexperience = 3\nlines = x\nvolume=900\n???"), Options::default());
     }

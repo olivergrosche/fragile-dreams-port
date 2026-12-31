@@ -12,8 +12,10 @@ translated on your own device. This project is not connected with Bandai Namco, 
 - Sharp pictures up to 2160 lines, and full screen
 - **No Wii Remote needed.** Keyboard with mouse, gamepad and, on Android, touch: each of them alone can do
   everything, the lamp and the pointer too
-- **Save now**: from the menu, whenever you can move freely. It takes the last free one of the game's five slots, always the same one,
-  and never writes over a save from a campfire. If those fill all five, delete one first. You start again at the last entrance of the place you were in
+- **Other controls, if you want them** (see [below](#free-running-and-shooter-aiming)): Seto runs in any direction, and you aim like in a
+  third-person shooter, with the camera over his shoulder
+- **Save now**: from the menu, whenever you can move freely. You choose one of the game's five slots, and it asks before it writes over a
+  save. You start again at the last entrance of the place you were in
 - **More experience** for each beaten enemy (2 to 16 times), if you want
 - **Search help**: bars that show how loud the thing you search by ear is, if you want
 - Double game speed, if you want
@@ -40,8 +42,9 @@ Tried so far:
 
 Known limits:
 
-- The gamepad has been tried with simulated input only, not yet with a real one.
-- "Save now" has been tried in three places only. Save at the campfires as well.
+- The bow and the bosses have not been tried with free running and shooter aiming.
+- **Real Wii Remotes have not been tried at all**: we have none. You can switch them on in the menu on Windows, and we are glad to hear how it goes.
+- "Save now" has been tried in a few places only. Save at the campfires as well.
 - The voices and sounds that came out of the Wii Remote come out of the speakers with everything else. The speaker setting in the
   game's options does nothing.
 - The Wii's HOME menu is not there. To get back to the title, quit and start again.
@@ -87,6 +90,20 @@ program: the game, your saves (`nand`, copies in `sicherung`), the settings (`op
 | + | Escape, Enter | Menu |
 | − | N | View |
 | The port's menu | F2 | both sticks, held for a second |
+
+### Free running and shooter aiming
+
+Two switches in the port's menu, both off at first. They work with keyboard and mouse, gamepad and touch.
+
+- **Free running**: Seto turns round and runs where you push, instead of walking backwards. His lamp and his blows go where he runs. You can
+  also walk while you look through his eyes.
+- **Shooter aiming**: the right stick, the mouse or a swipe turns the camera, the lamp and Seto together, up and down too. The camera
+  looks over his right shoulder, and the light stays in the middle of the picture.
+
+### A real Wii Remote (Windows, not tried yet)
+
+Pair it with Windows by Bluetooth, plug in the Nunchuk, and choose in the port's menu under "Real Wii Remote" whether your sensor bar is below
+or above the picture.
 
 **Touch** (Android): the left half walks, the right half looks around. A tap points there and is A. B stays
 pressed when you tap it, until you tap it again. C crouches. The cross at the upper left opens the game's menus, "Ear" makes your companion speak.

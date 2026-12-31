@@ -39,6 +39,15 @@ number, points needed, life, attack.
 - The game writes to `/tmp` first and then moves the file. If it is ended in between, the rest makes every later save fail; the port clears
   the folder at the start.
 
+## Free running and shooter aiming
+
+- `800dc7e8(player, angle)` says whether Seto turns round or walks backwards. `800dc900(player)` holds the lamp towards the pointer and turns his
+  body when the upper body cannot turn further; the point is at player +0xb934, the light on the walls follows `803170cc`.
+- `80019ec0` says whether one looks through his eyes. The walking states ask it and stop.
+- The camera behind him (`8000b20c`, placed by `8000c000`) circles around his position. While it is worked out, the port lets him stand beside
+  himself. The game aims it at a point above him itself (`800eb654`), so tilting means raising or lowering it.
+- When the camera would move less than a centimetre in a picture, the game puts it back (`8000b9a4`): slow turns never arrived.
+
 ## Testing without hands
 
 `--hidden --mute` keeps the window off the screen and silent. `--seconds N` ends the program by

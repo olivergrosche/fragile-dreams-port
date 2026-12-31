@@ -34,6 +34,7 @@ const READY: u32 = 0x1F;
 const WRONG: u32 = 0x20;
 
 const SLOTS: u32 = 5;
+const SAVE: &str = "nand/title/00010000/52324750/data/Fragile.sav";
 
 /// Wie „Jetzt speichern“ steht. Die Zahl zählt die Bilder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,14 +48,12 @@ pub enum Saving {
     Done(u32),
     /// Man spielt gerade nicht: Szene, Menü, Lagerfeuer.
     NotNow,
-    /// Auf jedem Platz liegt ein Stand vom Lagerfeuer.
-    Full,
     Failed,
 }
 
 static SAVING: Mutex<Saving> = Mutex::new(Saving::Idle);
 static FOLDER: Mutex<Option<PathBuf>> = Mutex::new(None);
-/// Ein „ging nicht“, das der Spieler noch nicht gesehen hat: Das Menü geht dafür wieder auf.
+/// Wie es ausging, und der Spieler hat es noch nicht gesehen: Dafür geht ein Fenster auf.
 pub static UNSEEN: AtomicBool = AtomicBool::new(false);
 /// Die Datei, wie sie für diesen Vorgang gelesen wurde. Steht dort eine andere, speichert inzwischen das Spiel selbst.
 static BUFFER: AtomicU32 = AtomicU32::new(0);
@@ -70,7 +69,7 @@ pub fn saving() -> Saving {
 }
 
 impl Saving {
-    fn runs(self) -> bool {
+    pub fn runs(self) -> bool {
         matches!(self, Saving::Asked(_) | Saving::Reading(_) | Saving::Writing(..))
     }
 }
@@ -98,11 +97,72 @@ pub fn wait_until_done(mut meanwhile: impl FnMut()) {
     wii_hw::finish_saving_while(meanwhile);
 }
 
-/// Speichert, sobald das Spiel weiterläuft.
-pub fn save_now(folder: &Path) {
+/// Was auf einem Platz liegt, für die Auswahl.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// Tag, Monat, Jahr, Stunde, Minute.
+    pub when: [u32; 5],
+    pub level: u32,
+    pub seconds: u32,
+    /// Von „Jetzt speichern“, sonst vom Lagerfeuer.
+    pub ours: bool,
+}
+
+/// Die fünf Plätze, wie sie auf der Platte liegen; `None` ist leer.
+pub fn slots(data: &Path) -> [Option<Kept>; SLOTS as usize] {
+    let file = std::fs::read(data.join(SAVE)).unwrap_or_default();
+    std::array::from_fn(|i| kept(&file, i as u32 + 1))
+}
+
+fn kept(file: &[u8], slot: u32) -> Option<Kept> {
+    let word = |at: u32| file.get(at as usize..at as usize + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    let at = block(0, slot);
+    if word(at + HEAD_STAGE)? == 0 {
+        return None;
+    }
+    // Die Uhr der Wii: Takte seit dem 1.1.2000.
+    let ticks = u64::from(word(at + 0x80)?) << 32 | u64::from(word(at + 0x84)?);
+    let minutes = ticks / 60_750_000 / 60;
+    let [day, month, year] = date((minutes / 1440) as i64);
+    Some(Kept {
+        when: [day, month, year, (minutes / 60 % 24) as u32, (minutes % 60) as u32],
+        level: word(at + 0x8C)?,
+        seconds: word(at + 0x98)? / 60,
+        ours: word(at + DATA + MARK)? == OURS,
+    })
+}
+
+/// Tag, Monat und Jahr, so viele Tage nach dem 1.1.2000.
+fn date(days: i64) -> [u32; 3] {
+    // (Gerechnet ab dem 1. März 2000: Dann steht der Schalttag am Ende des Jahres.)
+    let days = days - 60 + 146_097;
+    let era = days / 146_097;
+    let day = days % 146_097;
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let rest = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * rest + 2) / 153;
+    let (d, m) = (rest - (153 * month + 2) / 5 + 1, if month < 10 { month + 3 } else { month - 9 });
+    [d as u32, m as u32, (1600 + 400 * era + year + i64::from(m <= 2)) as u32]
+}
+
+/// Der Platz, der in der Auswahl zuerst dran ist: der zuletzt so benutzte, sonst ein freier.
+pub fn likely(slots: &[Option<Kept>; SLOTS as usize]) -> u32 {
+    let newest = |k: &Kept| [k.when[2], k.when[1], k.when[0], k.when[3], k.when[4]];
+    (1..=SLOTS).filter_map(|n| slots[n as usize - 1].filter(|k| k.ours).map(|k| (newest(&k), n))).max().map(|(_, n)| n).or_else(|| (1..=SLOTS).rev().find(|&n| slots[n as usize - 1].is_none())).unwrap_or(1)
+}
+
+/// Der gewählte Platz.
+static CHOSEN: AtomicU32 = AtomicU32::new(0);
+/// Dort liegt schon etwas, und der Spieler will es überschreiben.
+static OVERWRITE: AtomicBool = AtomicBool::new(false);
+
+/// Speichert auf diesem Platz, sobald das Spiel weiterläuft.
+pub fn save_now(folder: &Path, slot: u32, overwrite: bool) {
     let mut saving = SAVING.lock().unwrap();
     if !saving.runs() {
         *FOLDER.lock().unwrap() = Some(folder.into());
+        CHOSEN.store(slot, Relaxed);
+        OVERWRITE.store(overwrite, Relaxed);
         *saving = Saving::Asked(0);
     }
 }
@@ -129,17 +189,8 @@ fn block(file: u32, slot: u32) -> u32 {
 const HEAD_STAGE: u32 = 0x88;
 const DATA: u32 = 0xC0;
 
-/// Der Platz von „Jetzt speichern“, sonst der letzte freie. Ein Stand vom Lagerfeuer wird nie überschrieben.
-fn choose(slots: impl Fn(u32) -> (bool, bool)) -> Option<u32> {
-    (1..=SLOTS).rev().find(|&slot| slots(slot) == (true, true)).or_else(|| (1..=SLOTS).rev().find(|&slot| !slots(slot).0))
-}
-
-fn slot(mem: Mem) -> Option<u32> {
-    let file = mem.r32(FILE);
-    choose(|slot| {
-        let at = block(file, slot);
-        (mem.r32(at + HEAD_STAGE) != 0, mem.r32(at + DATA + MARK) == OURS)
-    })
+fn slot() -> Option<u32> {
+    Some(CHOSEN.load(Relaxed)).filter(|slot| (1..=SLOTS).contains(slot))
 }
 
 /// Einmal je Lesen der Fernbedienung, vom Faden des Spiels. Derselbe Ablauf wie 80059a3c: Datei lesen, Platz schreiben, fertig.
@@ -178,7 +229,12 @@ pub fn every_picture(c: &mut Cpu) {
         Saving::Writing(..) if !ours && file != 0 => Saving::Failed,
         Saving::Reading(pictures) => match state {
             // (Inzwischen kann eine Szene begonnen haben.)
-            READY => match slot(c.mem).filter(|_| plays_on(c)) {
+            // Die Auswahl zeigte ihn leer, und das stimmt nicht: lieber nicht.
+            READY if slot().is_some_and(|slot| c.mem.r32(block(file, slot) + HEAD_STAGE) != 0) && !OVERWRITE.load(Relaxed) => {
+                call(c, FINISH, &[]);
+                Saving::Failed
+            }
+            READY => match slot().filter(|_| plays_on(c)) {
                 Some(slot) => {
                     let (map, entrance) = *CAME.lock().unwrap();
                     eprintln!("[komfort] speichert auf Platz {slot}: Karte {map:08x}, Eingang {entrance:x}, Etappe {}", c.mem.r32(GAME + STAGE));
@@ -186,9 +242,8 @@ pub fn every_picture(c: &mut Cpu) {
                     Saving::Writing(0, slot)
                 }
                 None => {
-                    let full = slot(c.mem).is_none();
                     call(c, FINISH, &[]);
-                    if full { Saving::Full } else { Saving::NotNow }
+                    Saving::NotNow
                 }
             },
             WRONG => {
@@ -213,11 +268,11 @@ pub fn every_picture(c: &mut Cpu) {
         },
         _ => return,
     };
-    if matches!(next, Saving::NotNow | Saving::Full | Saving::Failed) {
+    if matches!(next, Saving::NotNow | Saving::Failed) {
         eprintln!("[komfort] nicht gespeichert: {next:?}");
-        UNSEEN.store(true, Relaxed);
     }
     if !next.runs() {
+        UNSEEN.store(true, Relaxed);
         *ENDED.lock().unwrap() = Some(Instant::now());
     }
     *SAVING.lock().unwrap() = next;
@@ -272,7 +327,7 @@ extern "C" fn hle_change_map(c: &mut Cpu) {
 
 /// Sichert den Spielstand im Datenordner.
 pub fn keep(data: &Path) -> std::io::Result<()> {
-    keep_save(&data.join("nand/title/00010000/52324750/data/Fragile.sav"), &data.join("sicherung"))
+    keep_save(&data.join(SAVE), &data.join("sicherung"))
 }
 
 /// Kopiert den Spielstand bei jedem Start und vor jedem „Jetzt speichern“ nach `sicherung/`, wenn er sich geändert hat; die neuesten zehn bleiben. (Die Sicherung der Basis
@@ -321,16 +376,21 @@ mod tests {
     }
 
     #[test]
-    fn a_save_from_the_campfire_is_never_overwritten() {
-        // (belegt, von hier)
-        let of = |all: [(bool, bool); 5]| choose(|slot| all[slot as usize - 1]);
-        let (fire, ours, free) = ((true, false), (true, true), (false, false));
-        assert_eq!(of([free; 5]), Some(5));
-        assert_eq!(of([fire, ours, free, free, free]), Some(2));
-        assert_eq!(of([fire, fire, free, fire, fire]), Some(3));
-        assert_eq!(of([fire; 5]), None);
-        // Gelöscht: Das Zeichen gilt nur auf einem belegten Platz.
-        assert_eq!(of([fire, fire, fire, fire, (false, true)]), Some(5));
+    fn the_slots_tell_what_lies_there() {
+        let mut file = vec![0; 0x10000];
+        let mut put = |at: u32, value: u32| file[at as usize..at as usize + 4].copy_from_slice(&value.to_be_bytes());
+        // Der Kopf eines echten Standes: 31.12.2026, Stufe 1, 13:09 Minuten.
+        for (at, value) in [(0x80, 0x00B7_E4C2), (0x84, 0x8F48_8F41), (0x88, 1), (0x8C, 1), (0x98, 0xB903), (DATA + MARK, OURS)] {
+            put(block(0, 5) + at, value);
+        }
+        put(block(0, 2) + HEAD_STAGE, 3);
+        let slots: [Option<Kept>; 5] = std::array::from_fn(|i| kept(&file, i as u32 + 1));
+        let five = slots[4].unwrap();
+        assert_eq!((&five.when[..3], five.level, five.seconds, five.ours), (&[31, 12, 2026][..], 1, 789, true));
+        assert!(slots[0].is_none() && !slots[1].unwrap().ours && likely(&slots) == 5);
+        assert_eq!([date(0), date(59), date(60), date(366)], [[1, 1, 2000], [29, 2, 2000], [1, 3, 2000], [1, 1, 2001]]);
+        assert_eq!(likely(&[None; 5]), 5);
+        assert!(kept(&[], 1).is_none());
     }
 
     #[test]

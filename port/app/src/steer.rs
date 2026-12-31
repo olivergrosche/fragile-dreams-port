@@ -102,6 +102,14 @@ fn run(line: &str) {
                 wii_input::cursor(Some(at));
             }
         }
+        // `blick 300 0`: Die gehaltene Maus geht so viele Punkte nach rechts und unten.
+        Some(("blick", by)) => {
+            hand_over(None);
+            let by: Vec<f32> = by.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+            if let [x, y] = by[..] {
+                crate::aim::push_the_mouse([x, y]);
+            }
+        }
         Some(("bild", path)) => wii_render::shoot(path.into()),
         _ if line == "home" => crate::remote::HOME.store(true, std::sync::atomic::Ordering::Relaxed),
         _ => match Step::parse(line) {

@@ -96,11 +96,14 @@ extern "C" fn hle_kpad_read(c: &mut Cpu) {
         reader.last_read = Some(now);
         let mut remote = wii_input::sample();
         if !crate::script::plays() {
-            remote.pointer = crate::aim::pointer(remote.pointer, remote.buttons);
+            remote.pointer = crate::aim::pointer(remote.pointer, remote.buttons, remote.stick);
+            remote.buttons = crate::aim::centre(remote.buttons);
         }
         // Wie ein Telefon ans Ohr gehalten spricht der Begleiter (8001b4fc: höchstens 25° neben dieser Haltung). Geschüttelt wird im Spiel nie.
         if std::mem::take(&mut remote.shake) {
             remote.lean = Some(AT_THE_EAR);
+            // (Sonst gilt die Bewegung einer echten Wii-Fernbedienung.)
+            remote.real = None;
         }
         reader.synth.read(&remote, elapsed, length as usize, &mut reader.repeat)
     };

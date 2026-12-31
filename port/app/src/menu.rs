@@ -1,11 +1,12 @@
 //! Das Komfort-Menü im Spiel: F2, beide Sticks gedrückt, auf dem Tablet ≡ oder die Zurück-Geste.
 
 use crate::options::{EXPERIENCE, LINES, Options};
-use crate::save::{self, Saving};
+use crate::save::{self, Kept, Saving};
 use crate::words::t;
 use egui::epaint::{ImageData, Primitive};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Rounding, Stroke, pos2, vec2};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use std::sync::atomic::Ordering::Relaxed;
 use wii_render::pause::{Input, PauseMenu, Pointer, PointerButton, Triangles, Update};
 
@@ -18,6 +19,9 @@ pub enum Row {
     Volume,
     CameraSpeed,
     CameraInvert,
+    FreeWalk,
+    Shooter,
+    WiiRemote,
     Tempo,
     Experience,
     SearchHelp,
@@ -39,10 +43,10 @@ const PHONE: bool = cfg!(target_os = "android");
 
 fn rows() -> impl Iterator<Item = Row> {
     use Row::*;
-    [Back, SaveNow, FullScreen, Lines, Volume, CameraSpeed, CameraInvert, Tempo, Experience, SearchHelp, TouchSize, TouchOpacity, StartWindow, Quit]
+    [Back, SaveNow, FullScreen, Lines, Volume, CameraSpeed, CameraInvert, FreeWalk, Shooter, WiiRemote, Tempo, Experience, SearchHelp, TouchSize, TouchOpacity, StartWindow, Quit]
         .into_iter()
         .filter(|row| match row {
-            FullScreen | StartWindow => !PHONE,
+            FullScreen | StartWindow | WiiRemote => !PHONE,
             TouchSize | TouchOpacity => PHONE,
             _ => true,
         })
@@ -74,6 +78,9 @@ impl Row {
             Row::Volume => t("Lautstärke", "Volume"),
             Row::CameraSpeed => t("Kameratempo", "Camera speed"),
             Row::CameraInvert => t("Kamera hoch/runter umkehren", "Invert camera up/down"),
+            Row::FreeWalk => t("Freies Laufen", "Free running"),
+            Row::Shooter => t("Zielen wie im Shooter", "Shooter aiming"),
+            Row::WiiRemote => t("Echte Wii-Fernbedienung", "Real Wii Remote"),
             Row::Tempo => t("Spieltempo", "Game speed"),
             Row::Experience => t("Erfahrung", "Experience"),
             Row::SearchHelp => t("Suchhilfe", "Search help"),
@@ -89,15 +96,17 @@ impl Row {
         match self {
             Row::Back | Row::FullScreen | Row::Volume | Row::TouchSize | Row::TouchOpacity | Row::Lines => "",
             Row::SaveNow => match save::saving() {
-                Saving::Idle => t("Eigener Platz. Du startest dort am letzten Eingang.", "Its own slot. You start there at the last entrance."),
+                Saving::Idle => t("Du wählst den Platz. Beim Laden startest du am letzten Eingang.", "You choose the slot. When you load it, you start at the last entrance."),
                 Saving::Asked(_) | Saving::Reading(_) | Saving::Writing(..) => t("Speichert, sobald das Spiel weiterläuft …", "Saves as soon as the game goes on …"),
                 Saving::Done(slot) => SAVED[slot.clamp(1, 5) as usize - 1][usize::from(t("de", "en") == "en")],
                 Saving::NotNow => t("Das geht gerade nicht: nur, wenn du dich frei bewegen kannst.", "Not possible now: only while you can move freely."),
-                Saving::Full => t("Alle fünf Plätze sind belegt. Lösche im Spiel einen.", "All five slots are taken. Delete one in the game."),
                 Saving::Failed => t("Das hat nicht geklappt. Bitte am Lagerfeuer speichern.", "That did not work. Please save at a campfire."),
             },
             Row::Experience => t("So viel mehr bringt jeder besiegte Gegner.", "How much more each beaten enemy brings."),
-            Row::CameraSpeed | Row::CameraInvert => t("Für Controller und Touch.", "For gamepad and touch."),
+            Row::CameraSpeed | Row::CameraInvert => t("Für Controller und Touch, beim Zielen wie im Shooter auch für die Maus.", "For gamepad and touch, with shooter aiming for the mouse too."),
+            Row::FreeWalk => t("Seto läuft in jede Richtung, statt rückwärts zu gehen.", "Seto runs in any direction instead of walking backwards."),
+            Row::Shooter => if PHONE { t("Wischen oder rechter Stick drehen Kamera, Lampe und Seto zusammen.", "Swiping or the right stick turns camera, lamp and Seto together.") } else { t("Rechter Stick oder Maus drehen Kamera, Lampe und Seto zusammen.", "Right stick or mouse turn camera, lamp and Seto together.") },
+            Row::WiiRemote => t("Noch ungetestet. Erst per Bluetooth koppeln; mit Nunchuk und Sensorleiste.", "Not tested yet. Pair it by Bluetooth first; with Nunchuk and sensor bar."),
             Row::Tempo => t("Alles läuft doppelt so schnell, auch die Filme.", "Everything runs twice as fast, the films too."),
             Row::SearchHelp => t("So laut hörst du das Gesuchte. Plötzlich still: Du stehst davor.", "How loud what you seek is. Suddenly quiet: it is right there."),
             Row::StartWindow => t("Aus: Es geht gleich ins Spiel. Dort steht dieser Schalter im Menü (F2).", "Off: the game starts at once. This switch is in its menu too (F2)."),
@@ -115,6 +124,9 @@ impl Row {
             Row::Volume => format!("{} %", o.volume),
             Row::CameraSpeed => format!("{} %", o.camera_speed),
             Row::CameraInvert => on(o.camera_invert),
+            Row::FreeWalk => on(o.free_walk),
+            Row::Shooter => on(o.shooter),
+            Row::WiiRemote => [t("Aus", "Off"), t("Leiste unten", "Bar below"), t("Leiste oben", "Bar above")][o.wii_remote.min(2) as usize].into(),
             Row::Tempo => format!("{}×", o.tempo),
             Row::Experience => format!("{}×", o.experience),
             Row::SearchHelp => on(o.search_help),
@@ -132,12 +144,39 @@ impl Row {
             Row::Volume => o.volume = slide(o.volume, 10, 0, 100, up),
             Row::CameraSpeed => o.camera_speed = slide(o.camera_speed, 10, 30, 200, up),
             Row::CameraInvert => o.camera_invert = !o.camera_invert,
+            Row::FreeWalk => o.free_walk = !o.free_walk,
+            Row::Shooter => o.shooter = !o.shooter,
+            Row::WiiRemote => o.wii_remote = step(&[0, 1, 2], o.wii_remote, up),
             Row::Tempo => o.tempo = step(&[1, 2], o.tempo, up),
             Row::Experience => o.experience = step(&EXPERIENCE, o.experience, up),
             Row::SearchHelp => o.search_help = !o.search_help,
             Row::TouchSize => o.touch_size = slide(o.touch_size, 10, 60, 160, up),
             Row::TouchOpacity => o.touch_opacity = slide(o.touch_opacity, 10, 20, 100, up),
         }
+    }
+}
+
+/// Was das Menü gerade zeigt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Main,
+    /// Auf welchen Platz gespeichert wird.
+    Slots,
+    /// Ob dieser belegte Platz überschrieben wird.
+    Sure(u32),
+    /// Wie das Speichern ausging.
+    Note,
+}
+
+fn told(slot: &Option<Kept>) -> String {
+    let Some(k) = slot else { return t("leer", "empty").into() };
+    let [day, month, year, hour, minute] = k.when;
+    let (h, m) = (k.seconds / 3600, k.seconds / 60 % 60);
+    let fire = if k.ours { "" } else { t(" · Lagerfeuer", " · campfire") };
+    if t("de", "en") == "de" {
+        format!("{day:02}.{month:02}.{year}, {hour:02}:{minute:02} · Stufe {} · {h}:{m:02} Std.{fire}", k.level)
+    } else {
+        format!("{year}-{month:02}-{day:02} {hour:02}:{minute:02} · level {} · {h}:{m:02} h{fire}", k.level)
     }
 }
 
@@ -156,21 +195,27 @@ pub struct Menu {
     /// Wo die Zeilen zuletzt standen.
     places: Vec<Rect>,
     clicks: Vec<Pos2>,
+    page: Page,
+    slots: [Option<Kept>; 5],
+    /// Wann die Frage nach dem Überschreiben kam: Ein Doppelklick beantwortet sie nicht.
+    asked: Option<Instant>,
 }
 
 impl Menu {
     pub fn new(data: PathBuf, options: Options, mute: bool, hidden: bool) -> Menu {
-        Menu { data, mute, hidden, options, open: false, at: 0, last: Default::default(), ctx: egui::Context::default(), letters: (Vec::new(), [0; 2]), places: Vec::new(), clicks: Vec::new() }
+        Menu { data, mute, hidden, options, open: false, at: 0, last: Default::default(), ctx: egui::Context::default(), letters: (Vec::new(), [0; 2]), places: Vec::new(), clicks: Vec::new(), page: Page::Main, slots: [None; 5], asked: None }
     }
 
     /// Wählt oder ändert die Zeile und sagt, ob das Spiel enden soll.
     fn act(&mut self, row: Row, up: bool, chosen: bool) -> bool {
         match row {
-            Row::Back if chosen => self.open = false,
-            // (Das Spiel steht, solange das Menü offen ist: Es speichert danach.)
+            Row::Back if chosen => self.open(false),
+            // (Ein begonnenes Speichern wird erst fertig; der Hinweis sagt es.)
+            Row::SaveNow if chosen && save::saving().runs() => {}
             Row::SaveNow if chosen => {
-                save::save_now(&self.data);
-                self.open = false;
+                self.slots = save::slots(&self.data);
+                self.page = Page::Slots;
+                self.at = save::likely(&self.slots) as usize - 1;
             }
             Row::Quit => return chosen,
             _ => row.change(&mut self.options, up),
@@ -178,10 +223,43 @@ impl Menu {
         false
     }
 
+    /// Die Zeilen der Unterseiten; die letzte führt zurück.
+    fn lines(&self) -> Vec<(String, String)> {
+        match self.page {
+            Page::Slots => (1..).zip(&self.slots).map(|(n, slot)| (format!("{} {n}", t("Platz", "Slot")), told(slot))).chain([(t("Zurück", "Back").into(), String::new())]).collect(),
+            Page::Sure(_) => vec![(t("Ja, überschreiben", "Yes, overwrite").into(), String::new()), (t("Nein", "No").into(), String::new())],
+            Page::Main | Page::Note => Vec::new(),
+        }
+    }
+
+    /// Wählt eine Zeile einer Unterseite, `None` geht zurück.
+    fn choose(&mut self, line: Option<usize>) {
+        let (page, at) = match (self.page, line) {
+            (Page::Slots, Some(i)) if i < 5 => match self.slots[i] {
+                Some(_) => {
+                    self.asked = Some(Instant::now());
+                    (Page::Sure(i as u32 + 1), 1)
+                }
+                None => return self.save(i as u32 + 1),
+            },
+            (Page::Sure(slot), Some(0)) => return self.save(slot),
+            (Page::Sure(slot), _) => (Page::Slots, slot as usize - 1),
+            _ => (Page::Main, rows().position(|row| row == Row::SaveNow).unwrap_or(0)),
+        };
+        (self.page, self.at) = (page, at);
+    }
+
+    /// (Das Spiel steht, solange das Menü offen ist: Es speichert danach.)
+    fn save(&mut self, slot: u32) {
+        save::save_now(&self.data, slot, self.slots[slot as usize - 1].is_some());
+        self.open(false);
+    }
+
     fn draw(&mut self, size: [f32; 2], pixels_per_point: f32) -> (Vec<Triangles>, bool) {
         let [w, h] = size.map(|v| v / pixels_per_point);
         let all: Vec<Row> = rows().collect();
-        let Menu { ctx, options, at, places, .. } = self;
+        let lines = self.lines();
+        let Menu { ctx, options, at, places, page, .. } = self;
         let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, h))), max_texture_side: Some(2048), ..Default::default() };
         // (Nicht als Vergrößerung: Die rechnete egui in die Größe des Schirms ein, und der Rand schnitte das Menü ab.)
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(pixels_per_point);
@@ -192,6 +270,44 @@ impl Menu {
             painter.rect_filled(Rect::from_min_size(Pos2::ZERO, vec2(w, h)), Rounding::ZERO, Color32::from_black_alpha(140));
             let s = (h / 720.0).max(0.45);
             let width = (640.0 * s).max(w * 0.42).min(w * 0.92);
+            if !lines.is_empty() {
+                let (head, row) = (64.0 * s, 48.0 * s);
+                let panel = Rect::from_center_size(pos2(w / 2.0, h / 2.0), vec2(width, head + row * lines.len() as f32 + 14.0 * s));
+                painter.rect(panel, Rounding::same(6.0 * s), Color32::from_rgba_unmultiplied(16, 22, 40, 240), Stroke::new(2.0 * s, gold));
+                let title = if let Page::Sure(slot) = page { format!("{} {slot} {}", t("Platz", "Overwrite slot"), t("überschreiben?", "?").trim()).replace(" ?", "?") } else { t("Auf welchem Platz speichern?", "Save in which slot?").into() };
+                painter.text(panel.min + vec2(22.0 * s, head * 0.5), Align2::LEFT_CENTER, title, FontId::proportional(28.0 * s), gold);
+                places.clear();
+                for (i, (left, right)) in lines.iter().enumerate() {
+                    let place = Rect::from_min_size(panel.min + vec2(10.0 * s, head + row * i as f32), vec2(width - 20.0 * s, row));
+                    places.push(place);
+                    if i == *at {
+                        painter.rect_filled(place.shrink2(vec2(0.0, 1.5 * s)), Rounding::same(4.0 * s), Color32::from_rgb(40, 56, 92));
+                    }
+                    painter.text(place.left_center() + vec2(14.0 * s, 0.0), Align2::LEFT_CENTER, left, FontId::proportional(22.0 * s), if i == *at { Color32::WHITE } else { pale });
+                    let mut font = FontId::proportional(18.0 * s);
+                    let wide = painter.layout_no_wrap(right.clone(), font.clone(), blue).size().x;
+                    font.size *= ((place.width() - 130.0 * s) / wide.max(1.0)).min(1.0);
+                    painter.text(place.right_center() - vec2(14.0 * s, 0.0), Align2::RIGHT_CENTER, right, font, blue);
+                }
+                return;
+            }
+            if *page == Page::Note {
+                let done = matches!(save::saving(), Saving::Done(_));
+                let panel = Rect::from_center_size(pos2(w / 2.0, h / 2.0), vec2(width, 200.0 * s));
+                painter.rect(panel, Rounding::same(6.0 * s), Color32::from_rgba_unmultiplied(16, 22, 40, 240), Stroke::new(2.0 * s, gold));
+                let line = |down: f32, text: &str, big: f32, color: Color32| {
+                    // Was zu lang ist, wird kleiner, nicht abgeschnitten.
+                    let mut font = FontId::proportional(big * s);
+                    let wide = painter.layout_no_wrap(text.into(), font.clone(), color).size().x;
+                    font.size *= ((width - 40.0 * s) / wide.max(1.0)).min(1.0);
+                    painter.text(pos2(panel.center().x, panel.min.y + down * s), Align2::CENTER_CENTER, text, font, color);
+                };
+                line(52.0, if done { Row::SaveNow.hint() } else { t("Nicht gespeichert", "Not saved") }, 34.0, gold);
+                line(104.0, if done { t("Beim Laden startest du am letzten Eingang.", "When you load it, you start at the last entrance.") } else { Row::SaveNow.hint() }, 20.0, Color32::WHITE);
+                line(162.0, if PHONE { t("Weiter: antippen oder A", "Go on: tap or press A") } else { t("Weiter: A, Eingabetaste oder Klick", "Go on: A, Enter or a click") }, 17.0, blue);
+                places.clear();
+                return;
+            }
             let head = 58.0 * s;
             let foot = 48.0 * s;
             let row = ((h * 0.94 - head - foot) / all.len() as f32).min(44.0 * s);
@@ -259,6 +375,8 @@ impl PauseMenu for Menu {
     }
 
     fn open(&mut self, open: bool) {
+        crate::aim::menu_opens(open);
+        self.page = Page::Main;
         self.open = open;
         if open && !save::UNSEEN.load(Relaxed) {
             save::forget_the_old();
@@ -283,12 +401,45 @@ impl PauseMenu for Menu {
         if save::UNSEEN.load(Relaxed) {
             self.open(true);
             self.at = rows().position(|row| row == Row::SaveNow).unwrap_or(0);
+            self.page = Page::Note;
         }
         let before = self.options.clone();
         let last = std::mem::replace(&mut self.last, input.nav);
         let nav = input.nav;
         let all: Vec<Row> = rows().collect();
         let mut quit = false;
+        if self.page == Page::Note {
+            let clicked = !std::mem::take(&mut self.clicks).is_empty();
+            if clicked || nav.accept && !last.accept || nav.back && !last.back {
+                self.open(false);
+                return Update::default();
+            }
+            let (triangles, new_letters) = self.draw(input.size, input.pixels_per_point);
+            return Update { triangles, picture: new_letters.then(|| self.letters.clone()), ..Update::default() };
+        }
+        if matches!(self.page, Page::Slots | Page::Sure(_)) {
+            let count = self.lines().len();
+            if nav.up && !last.up {
+                self.at = (self.at + count - 1) % count;
+            }
+            if nav.down && !last.down {
+                self.at = (self.at + 1) % count;
+            }
+            let click = std::mem::take(&mut self.clicks).into_iter().find_map(|at| self.places.iter().position(|place| place.contains(at)));
+            let too_soon = matches!(self.page, Page::Sure(_)) && self.asked.is_some_and(|at| at.elapsed() < Duration::from_millis(400));
+            if too_soon {
+                // Noch der zweite Klick von eben.
+            } else if click.is_some() || nav.accept && !last.accept {
+                self.choose(Some(click.unwrap_or(self.at)));
+            } else if nav.back && !last.back {
+                self.choose(None);
+            }
+            if !self.open {
+                return Update::default();
+            }
+            let (triangles, new_letters) = self.draw(input.size, input.pixels_per_point);
+            return Update { triangles, picture: new_letters.then(|| self.letters.clone()), ..Update::default() };
+        }
         if nav.up && !last.up {
             self.at = (self.at + all.len() - 1) % all.len();
         }
@@ -301,7 +452,7 @@ impl PauseMenu for Menu {
             }
         }
         if nav.back && !last.back {
-            self.open = false;
+            self.open(false);
         }
         for click in std::mem::take(&mut self.clicks) {
             let Some(i) = self.places.iter().position(|place| place.contains(click)) else { continue };
@@ -332,6 +483,27 @@ impl PauseMenu for Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_double_press_never_overwrites_a_slot() {
+        let mut menu = Menu::new(std::env::temp_dir().join("fd-kein-stand"), Options::default(), true, true);
+        menu.open(true);
+        let used = Kept { when: [1, 1, 2026, 0, 0], level: 1, seconds: 60, ours: false };
+        (menu.page, menu.slots, menu.at, menu.last) = (Page::Slots, [Some(used); 5], 2, Default::default());
+        let mut press = |menu: &mut Menu, accept: bool| {
+            let nav = wii_input::Nav { accept, ..Default::default() };
+            menu.update(Input { nav, pad: true, size: [1280.0, 720.0], pixels_per_point: 1.0 });
+        };
+        press(&mut menu, true);
+        assert_eq!((menu.page, menu.at), (Page::Sure(3), 1));
+        press(&mut menu, false);
+        press(&mut menu, true);
+        assert_eq!(menu.page, Page::Sure(3), "zu schnell");
+        menu.asked = None;
+        press(&mut menu, false);
+        press(&mut menu, true);
+        assert_eq!((menu.page, menu.open), (Page::Slots, true), "Vorgabe ist Nein");
+    }
 
     #[test]
     fn values_stop_at_their_ends_and_every_row_can_be_drawn() {
