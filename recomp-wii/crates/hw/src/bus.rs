@@ -13,7 +13,7 @@ use crate::{Machine, log_at};
 use wii_runtime::clock;
 use wii_runtime::mem::Hardware;
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex, MutexGuard};
 
 /// One video field at 59.94 Hz, in nanoseconds of the guest's clock.
 pub const FIELD_NANOS: u64 = 16_683_350;
@@ -155,7 +155,6 @@ impl Ai {
 /// The graphics processor as the CPU sees it: the command pipe, the command processor's FIFO
 /// bookkeeping, and the pixel engine's interrupt and token registers.
 pub struct Graphics {
-    pub stream: CommandStream,
     cp: Regs<0x80>,
     pe: Regs<0x100>,
     /// The FIFO the game set up (physical addresses; the end register holds the buffer's last
@@ -178,7 +177,6 @@ impl Graphics {
 
     fn new() -> Self {
         Graphics {
-            stream: CommandStream::new(),
             cp: Regs([0; 0x80]),
             pe: Regs([0; 0x100]),
             fifo_base: 0,
@@ -277,7 +275,9 @@ impl Graphics {
 
     fn pe_read(&self, offset: u32, size: u32) -> u32 {
         match offset {
-            0x0A => self.pe_control as u32,
+            // (The two flags are only written, to clear them. A handler that writes back what it read would clear the other one
+            // too, and what it stands for would never be handled.)
+            0x0A => u32::from(self.pe_control & (Graphics::PE_TOKEN_ENABLE | Graphics::PE_FINISH_ENABLE)),
             0x0E => self.token as u32,
             _ => self.pe.read(offset, size),
         }
@@ -369,6 +369,7 @@ pub struct Bus {
     ai: Mutex<Ai>,
     si: Mutex<Si>,
     pub graphics: Mutex<Graphics>,
+    pub processor: Processor,
     pub hollywood: Mutex<Hollywood>,
     /// Registers with no device behind them yet, by byte address.
     plain: Mutex<HashMap<u32, u8>>,
@@ -390,11 +391,73 @@ impl Default for Bus {
             ai: Mutex::new(Ai { control: 0, regs: Regs([0; 0x20]), counting_since: None }),
             si: Mutex::new(Si { regs: Regs([0; 0x100]) }),
             graphics: Mutex::new(Graphics::new()),
+            processor: Processor::new(),
             hollywood: Mutex::new(Hollywood { irq_flags: 0, irq_mask: 0, ipc: Ipc::default(), regs: Regs([0; 0x400]) }),
             plain: Mutex::default(),
             logged: Mutex::default(),
             audio_sink: Mutex::default(),
         }
+    }
+}
+
+/// What the game wrote to the graphics command pipe and the graphics processor has not had yet. Of the guest thread that runs.
+pub(crate) struct Gathered(std::cell::UnsafeCell<Pipe>);
+
+struct Pipe {
+    bytes: [u8; Pipe::ENOUGH + 4],
+    len: usize,
+}
+
+impl Pipe {
+    /// Bytes to run together. (Small enough that the vertices they name are still what they were.)
+    const ENOUGH: usize = 1024;
+}
+
+impl Default for Gathered {
+    fn default() -> Self {
+        Gathered(std::cell::UnsafeCell::new(Pipe { bytes: [0; Pipe::ENOUGH + 4], len: 0 }))
+    }
+}
+
+// SAFETY: Only guest code reaches it, and one guest thread at a time runs (the baton in `sched`, whose lock hands it over).
+unsafe impl Sync for Gathered {}
+
+/// The graphics processor: what it has run, and what it has yet to.
+pub struct Processor {
+    stream: Mutex<CommandStream>,
+    waiting: Mutex<Waiting>,
+    /// There is something to run.
+    work: Condvar,
+    /// Something was taken to be run, or all of it has been.
+    done: Condvar,
+    /// It has a thread of its own (`WII_GX_THREAD=0`: the game's thread runs the commands).
+    beside: bool,
+}
+
+struct Waiting {
+    bytes: Vec<u8>,
+    /// Its thread has run everything and waits.
+    asleep: bool,
+}
+
+impl Processor {
+    /// Bytes that may wait for it.
+    const MOST: usize = 4 << 20;
+    /// Bytes it is woken for before the game waits for anything.
+    const WORTH_IT: usize = 16 << 10;
+
+    fn new() -> Self {
+        Processor {
+            stream: Mutex::new(CommandStream::new()),
+            waiting: Mutex::new(Waiting { bytes: Vec::new(), asleep: true }),
+            work: Condvar::new(),
+            done: Condvar::new(),
+            beside: std::env::var_os("WII_GX_THREAD").is_none_or(|v| v != "0"),
+        }
+    }
+
+    pub(crate) fn beside(&self) -> bool {
+        self.beside
     }
 }
 
@@ -487,11 +550,48 @@ impl Machine {
         self.irq.set(cause::PE_FINISH, graphics.finish_line());
     }
 
-    /// A write to the graphics command pipe.
+    /// A write to the graphics command pipe: gathered, and run many at a time. (One by one, each took a lock, and the reader
+    /// looked at a command again for every word of it.)
     fn pipe_write(&self, size: u32, value: u32) {
+        // SAFETY: Only guest code writes here, and one guest thread at a time runs (the baton in `sched`).
+        let pipe = unsafe { &mut *self.pipe.0.get() };
+        let size = size as usize;
+        pipe.bytes[pipe.len..pipe.len + size].copy_from_slice(&value.to_be_bytes()[4 - size..]);
+        pipe.len += size;
+        // What the game may wait for, and a picture that is done, go at once: the end of a list of draws (0x45), tokens (0x47,
+        // 0x48) and copies out of the frame buffer (0x52). (Any other word that looks like one only goes early.)
+        if size == 4 && matches!(value >> 24, 0x45 | 0x47 | 0x48 | 0x52) {
+            self.hand_over();
+        } else if pipe.len >= Pipe::ENOUGH {
+            self.flush_pipe();
+        }
+    }
+
+    /// The graphics processor gets what is gathered. Before anything of the game's that could tell: its other hardware accesses,
+    /// its interrupts and its changes of thread.
+    #[inline]
+    pub(crate) fn flush_pipe(&self) {
+        // SAFETY: as in `pipe_write`.
+        let pipe = unsafe { &mut *self.pipe.0.get() };
+        if pipe.len > 0 {
+            let len = std::mem::take(&mut pipe.len);
+            self.run_pipe(&pipe.bytes[..len]);
+        }
+    }
+
+    /// The same, and it starts at once if it has nothing to do: the game may be about to wait for it.
+    pub(crate) fn hand_over(&self) {
+        self.flush_pipe();
+        if self.bus.processor.beside {
+            let waiting = self.bus.processor.waiting.lock().unwrap();
+            if waiting.asleep && !waiting.bytes.is_empty() {
+                self.bus.processor.work.notify_one();
+            }
+        }
+    }
+
+    fn run_pipe(&self, bytes: &[u8]) {
         let mut graphics = self.bus.graphics.lock().unwrap();
-        let bytes = value.to_be_bytes();
-        let bytes = &bytes[4 - size as usize..];
         if !graphics.gp_linked() {
             // The game is building a display list: the pipe fills that buffer in memory and the
             // graphics processor runs it later, when the list is called. Byte by byte, so a
@@ -505,8 +605,12 @@ impl Machine {
             }
             return;
         }
-        graphics.advance_fifo(size);
-        self.run_commands(&mut graphics, bytes);
+        // (In the blocks it is written in: the pointer turns round after one.)
+        for block in bytes.chunks(32) {
+            graphics.advance_fifo(block.len() as u32);
+        }
+        drop(graphics);
+        self.give(bytes);
     }
 
     /// A write to the command processor's registers.
@@ -515,21 +619,89 @@ impl Machine {
         graphics.cp.write(offset, size, value);
         if offset <= 0x02 && offset + size > 0x02 {
             let bytes = graphics.take_fifo(self.mem);
+            drop(graphics);
             if !bytes.is_empty() {
                 let started = std::time::Instant::now();
-                self.run_commands(&mut graphics, &bytes);
+                self.give(&bytes);
                 fifo_timing(started, bytes.len());
             }
         }
     }
 
+    /// The graphics processor gets `bytes` of commands: its own thread runs them, as the console's runs beside the processor. (A
+    /// third of what the game's thread did in a busy place was this.)
+    fn give(&self, bytes: &[u8]) {
+        if !self.bus.processor.beside {
+            return self.run_commands(&mut self.bus.processor.stream.lock().unwrap(), bytes);
+        }
+        let mut waiting = self.bus.processor.waiting.lock().unwrap();
+        // (More than a frame's: it is held up, and so is the game.)
+        while waiting.bytes.len() > Processor::MOST {
+            waiting = self.bus.processor.done.wait(waiting).unwrap();
+        }
+        waiting.bytes.extend_from_slice(bytes);
+        // (Waking it costs the game's thread time: not for a little.)
+        if waiting.asleep && waiting.bytes.len() >= Processor::WORTH_IT {
+            self.bus.processor.work.notify_one();
+        }
+    }
+
+    /// The commands as the graphics processor has run them, all that the game gave until now.
+    pub(crate) fn settled(&self) -> MutexGuard<'_, CommandStream> {
+        self.settle();
+        self.bus.processor.stream.lock().unwrap()
+    }
+
+    /// For the diagnostics: what the graphics processor waits for.
+    pub(crate) fn graphics_state(&self) -> String {
+        let (Ok(waiting), Ok(graphics)) = (self.bus.processor.waiting.try_lock(), self.bus.graphics.try_lock()) else { return "  graphics: busy\n".into() };
+        // SAFETY: Only read, and only to be printed.
+        let gathered = unsafe { (*self.pipe.0.get()).len };
+        format!(
+            "  graphics: {gathered} bytes gathered, {} waiting, asleep {}, control {:04x}, linked {}, interrupts {:08x} of {:08x}\n",
+            waiting.bytes.len(), waiting.asleep, graphics.pe_control, graphics.gp_linked(), self.irq.cause(), self.irq.mask()
+        )
+    }
+
+    fn settle(&self) {
+        if self.bus.processor.beside {
+            let mut waiting = self.bus.processor.waiting.lock().unwrap();
+            while !waiting.asleep || !waiting.bytes.is_empty() {
+                self.bus.processor.work.notify_one();
+                waiting = self.bus.processor.done.wait(waiting).unwrap();
+            }
+        }
+    }
+
+    /// The graphics processor's thread. Does not return.
+    pub(crate) fn run_graphics(&self) {
+        let mut bytes = Vec::new();
+        loop {
+            {
+                let mut waiting = self.bus.processor.waiting.lock().unwrap();
+                while waiting.bytes.is_empty() {
+                    waiting.asleep = true;
+                    self.bus.processor.done.notify_all();
+                    waiting = self.bus.processor.work.wait(waiting).unwrap();
+                }
+                waiting.asleep = false;
+                bytes.clear();
+                std::mem::swap(&mut bytes, &mut waiting.bytes);
+                self.bus.processor.done.notify_all();
+            }
+            // (Before the lock on the commands, `asleep` is false: `settled` waits for both.)
+            self.run_commands(&mut self.bus.processor.stream.lock().unwrap(), &bytes);
+        }
+    }
+
     /// The graphics processor runs `bytes` of commands.
-    fn run_commands(&self, graphics: &mut Graphics, bytes: &[u8]) {
+    fn run_commands(&self, stream: &mut CommandStream, bytes: &[u8]) {
         let mut markers = Vec::new();
-        graphics.stream.write(bytes, self.mem, &mut markers);
+        stream.write(bytes, self.mem, &mut markers);
         if markers.is_empty() {
             return;
         }
+        let graphics = &mut *self.bus.graphics.lock().unwrap();
         for marker in markers {
             match marker {
                 Marker::DrawDone => graphics.pe_control |= Graphics::PE_FINISH,
@@ -648,17 +820,24 @@ fn canonical(addr: u32) -> u32 {
 
 impl Hardware for Machine {
     fn read(&self, addr: u32, size: u32) -> u32 {
+        self.flush_pipe();
         let phys = canonical(addr);
         let value = match phys {
             // Frame buffer peeks (GXPeekARGB/GXPeekZ): the pixel's column in bits 2 to 11 and its
             // line in bits 12 to 21. The picture is drawn on the host GPU, which hands the pixel
             // back a few frames later (see `wii_gx::peek`).
             0x0800_0000..=0x08FF_FFFF => {
-                let mut graphics = self.bus.graphics.lock().unwrap();
-                graphics.stream.peek(phys >> 2 & 0x3FF, phys >> 12 & 0x3FF, phys & 0x0040_0000 != 0)
+                self.settled().peek(phys >> 2 & 0x3FF, phys >> 12 & 0x3FF, phys & 0x0040_0000 != 0)
             }
-            0x0C00_0000..=0x0C00_007F => self.bus.graphics.lock().unwrap().cp_read(phys & 0x7F, size),
-            0x0C00_1000..=0x0C00_10FF => self.bus.graphics.lock().unwrap().pe_read(phys & 0xFF, size),
+            // (What it is asked for tells whether the commands are done.)
+            0x0C00_0000..=0x0C00_007F => {
+                self.settle();
+                self.bus.graphics.lock().unwrap().cp_read(phys & 0x7F, size)
+            }
+            0x0C00_1000..=0x0C00_10FF => {
+                self.settle();
+                self.bus.graphics.lock().unwrap().pe_read(phys & 0xFF, size)
+            }
             0x0C00_2000..=0x0C00_207F => self.bus.vi.lock().unwrap().read(phys & 0x7F, size),
             0x0C00_3000..=0x0C00_30FF => match self.pi_read(phys & 0xFF) {
                 Some(value) => value,
@@ -699,6 +878,9 @@ impl Hardware for Machine {
     fn write(&self, addr: u32, size: u32, value: u32) {
         let phys = canonical(addr);
         log_at!(3, "[bus] write{} {phys:08x} = {value:#x}", size * 8);
+        if !(0x0C00_8000..=0x0C00_801F).contains(&phys) {
+            self.flush_pipe();
+        }
         match phys {
             // Frame buffer pokes: the picture is drawn on the host GPU only.
             0x0800_0000..=0x08FF_FFFF => {}

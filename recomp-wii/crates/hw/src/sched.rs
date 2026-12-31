@@ -156,6 +156,7 @@ pub fn context_initialized(context: u32) {
 
 /// The guest's load-context routine.
 pub fn load_context(cpu: &mut Cpu) {
+    machine().hand_over();
     let context = cpu.r[3];
     let me = HOST_ID.get();
     let sched = &machine().sched;
@@ -245,7 +246,7 @@ pub fn poll(cpu: &mut Cpu) {
     if m.irq.take_attention() {
         eprintln!("[diag] guest state on request:");
         diag::dump_cpu(cpu);
-        let stats = m.bus.graphics.lock().unwrap().stream.stats;
+        let stats = m.settled().stats;
         eprintln!(
             "  graphics: {} frames finished, {} shown, {} primitives, {} vertices, {} display lists",
             stats.frames, stats.presents, stats.primitives, stats.vertices, stats.display_lists
@@ -269,6 +270,7 @@ pub fn poll(cpu: &mut Cpu) {
 
 /// The scheduler's idle loop: nothing is runnable, so block until an interrupt arrives.
 pub fn idle(cpu: &mut Cpu) {
+    machine().hand_over();
     let idle = wii_perf::idle_begin();
     machine().irq.wait(Duration::from_millis(100));
     wii_perf::idle_end(idle);
@@ -278,6 +280,7 @@ pub fn idle(cpu: &mut Cpu) {
 /// Runs the guest's handler for one interrupt as a nested call, preserving the interrupted
 /// code's registers.
 fn deliver(cpu: &mut Cpu, pending: Pending) {
+    machine().hand_over();
     let m = machine();
     let saved = cpu.save_registers();
     let mem = cpu.mem;

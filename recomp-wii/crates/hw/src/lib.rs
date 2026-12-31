@@ -69,12 +69,16 @@ pub struct Machine {
     sched: Sched,
     timers: Timers,
     pub(crate) bus: Bus,
+    pub(crate) pipe: bus::Gathered,
     /// Decrementer value and the guest time it was written at.
     decrementer: Mutex<(u32, u64)>,
     on_attention: fn(),
 }
 
 static MACHINE: OnceLock<Machine> = OnceLock::new();
+
+/// Called on the thread that runs the graphics commands as it starts, if set before [`install`] (to choose its cores).
+pub static GRAPHICS_THREAD: OnceLock<fn()> = OnceLock::new();
 
 /// When the display's next field starts, in guest time (0 before the first is timed). Kept
 /// outside the locks, for the frame sink to read.
@@ -410,6 +414,7 @@ pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::
         sched: Sched::default(),
         timers: Timers::default(),
         bus: Bus::default(),
+        pipe: Default::default(),
         decrementer: Mutex::new((0xFFFF_FFFF, clock::now())),
         on_attention,
     };
@@ -456,6 +461,15 @@ pub fn install(mem: Mem, os: GuestOs, paths: Paths, on_attention: fn()) -> std::
     let first = clock::now() + bus::FIELD_NANOS;
     set_next_field(first);
     m.timers.schedule(Event::VideoField, first);
+    if m.bus.processor.beside() {
+        std::thread::Builder::new().name("graphics commands".into()).spawn(move || {
+            start_thread();
+            if let Some(started) = GRAPHICS_THREAD.get() {
+                started();
+            }
+            m.run_graphics();
+        })?;
+    }
     std::thread::Builder::new()
         .name("timers".into())
         .spawn(move || {
@@ -537,43 +551,43 @@ pub fn hand_over_saves() {
 /// Sends every frame the game finishes to `sink` (a renderer). Without a sink, draws are
 /// parsed and counted but nothing is built for display.
 pub fn set_frame_sink(sink: gx::FrameSink) {
-    machine().bus.graphics.lock().unwrap().stream.set_sink(sink);
+    machine().settled().set_sink(sink);
 }
 
 /// Shows the HD texture pack's copies of the textures whose keys are given (see
 /// `wii_hd::texture_key`) in their place, or, with `None`, the game's own textures.
 pub fn set_hd_pack(keys: Option<std::sync::Arc<std::collections::HashSet<u64>>>) {
-    machine().bus.graphics.lock().unwrap().stream.set_hd_pack(keys);
+    machine().settled().set_hd_pack(keys);
 }
 
 /// Has each texture's key in the HD pack worked out for the renderer, whether or not the pack's
 /// copies are shown: what the pack says a texture's surface is made of goes by it (see
 /// `wii_hd::materials`). Before the game draws.
 pub fn set_material_keys(wanted: bool) {
-    machine().bus.graphics.lock().unwrap().stream.set_material_keys(wanted);
+    machine().settled().set_material_keys(wanted);
 }
 
 /// The HD texture pack switched on (its keys) or off while the game runs: from the next frame,
 /// every texture is decided afresh, with the pack's copies or without.
 pub fn switch_hd_pack(keys: Option<std::sync::Arc<std::collections::HashSet<u64>>>) {
-    machine().bus.graphics.lock().unwrap().stream.switch_hd_pack(keys);
+    machine().settled().switch_hd_pack(keys);
 }
 
 /// Shows the files of the player's own texture pack (in Dolphin's format) in place of the
 /// textures they are named after, before the HD pack's copies, or, with `None`, no such pack.
 pub fn set_community_pack(pack: Option<std::sync::Arc<wii_hd::community::Pack>>) {
-    machine().bus.graphics.lock().unwrap().stream.set_community_pack(pack);
+    machine().settled().set_community_pack(pack);
 }
 
 /// Writes every texture the game shows from now on to `dump`, once each, or stops doing so.
 pub fn set_texture_dump(dump: Option<std::sync::Arc<wii_hd::dump::Dumper>>) {
-    machine().bus.graphics.lock().unwrap().stream.set_texture_dump(dump);
+    machine().settled().set_texture_dump(dump);
 }
 
 /// Repaints the game's textures that `replacements` names as they are uploaded (the button
 /// prompts of the controller in use), or, with `None`, leaves every texture as the game has it.
 pub fn set_texture_replacements(replacements: Option<std::sync::Arc<dyn gx::texture::Replacements>>) {
-    machine().bus.graphics.lock().unwrap().stream.set_replacements(replacements);
+    machine().settled().set_replacements(replacements);
 }
 
 /// Sends the sound the game plays to `sink`, a buffer at a time. Without a sink the audio
@@ -584,7 +598,7 @@ pub fn set_audio_sink(sink: AudioSink) {
 
 /// Development aid: prints the graphics commands of `frames` (counting from 1).
 pub fn trace_frames(frames: std::ops::RangeInclusive<u64>) {
-    machine().bus.graphics.lock().unwrap().stream.set_trace(frames);
+    machine().settled().set_trace(frames);
 }
 
 /// Development aid: draws a frame recorded with `WII_RECORD` (see [`gx::record`]), as if the game
@@ -592,7 +606,7 @@ pub fn trace_frames(frames: std::ops::RangeInclusive<u64>) {
 pub fn play_recording(recording: &gx::record::Recording) {
     let m = machine();
     let mem = m.mem;
-    m.bus.graphics.lock().unwrap().stream.play(recording, mem);
+    m.settled().play(recording, mem);
 }
 
 /// Runs the guest from `entry` on the calling host thread, which becomes the guest's first

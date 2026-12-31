@@ -69,6 +69,7 @@ fn stack_trace(mem: Mem, mut sp: u32) -> Vec<u32> {
 pub fn dump_threads(mem: Mem) {
     let mut text = String::new();
     write_threads(&mut text, mem);
+    text.push_str(&crate::machine().graphics_state());
     // (Lost where the log cannot be written: this is said in the panic hook too.)
     let _ = std::io::Write::write_all(&mut std::io::stderr(), text.as_bytes());
 }
