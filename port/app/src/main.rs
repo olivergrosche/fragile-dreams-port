@@ -15,7 +15,6 @@ mod qol;
 mod remote;
 mod save;
 mod script;
-#[cfg(not(target_os = "android"))]
 mod setup;
 mod sound;
 mod speaker;

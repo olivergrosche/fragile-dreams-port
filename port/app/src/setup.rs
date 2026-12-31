@@ -31,7 +31,7 @@ fn at(from: f32, to: f32, done: f32, text: &'static str) {
 
 /// Was noch fehlt, bevor das Spiel starten kann.
 pub fn needed(disc: &Path, data: &Path) -> bool {
-    !has_game(disc) || !fd_code::library(&data.join("code")).exists()
+    !has_game(disc) || !fd_code::library(&code_folder(data)).exists()
 }
 
 /// (Das main.dol kommt beim Entpacken zuletzt: ohne es ist der Ordner nicht fertig.)
@@ -40,22 +40,22 @@ pub fn has_game(disc: &Path) -> bool {
 }
 
 /// Fängt mit der Einrichtung an, das Startfenster zeigt sie.
-#[cfg(windows)]
-pub fn begin(image: Option<PathBuf>, disc: &Path, data: &Path, hidden: bool) -> Step<std::thread::JoinHandle<Step<()>>> {
+#[cfg(any(windows, target_os = "android"))]
+pub fn begin(image: Option<Image>, disc: &Path, data: &Path, hidden: bool) -> Step<std::thread::JoinHandle<Step<()>>> {
     let (disc, data) = (disc.to_path_buf(), data.to_path_buf());
     DONE.store(0, Relaxed);
     *TEXT.lock().unwrap() = "";
-    std::thread::Builder::new().name("setup".into()).stack_size(64 << 20).spawn(move || prepare(image.as_deref(), &disc, &data, hidden)).map_err(|e| e.to_string())
+    std::thread::Builder::new().name("setup".into()).stack_size(64 << 20).spawn(move || prepare(image, &disc, &data, hidden)).map_err(|e| e.to_string())
 }
 
 /// Tausendstel, und was gerade geschieht.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 pub fn progress() -> (u32, &'static str) {
     (DONE.load(Relaxed), *TEXT.lock().unwrap())
 }
 
 /// Richtet ohne Fenster ein. `Ok(false)`: Es fehlt ein Abbild.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 pub fn run(image: Option<PathBuf>, disc: &Path, data: &Path, hidden: bool) -> Step<bool> {
     let image = match image {
         // (Ein genanntes Abbild gilt auch, wenn schon ein Spiel da ist: So wechselt man es.)
@@ -67,13 +67,27 @@ pub fn run(image: Option<PathBuf>, disc: &Path, data: &Path, hidden: bool) -> St
         },
     };
     let (disc, data) = (disc.to_path_buf(), data.to_path_buf());
-    window::show_while(hidden, move || prepare(image.as_deref(), &disc, &data, hidden))
+    window::show_while(hidden, move || prepare(image.map(Image::At), &disc, &data, hidden))
 }
 
-fn prepare(image: Option<&Path>, disc: &Path, data: &Path, hidden: bool) -> Step<()> {
-    let code = data.join("code");
+/// Das Abbild des Spielers.
+pub enum Image {
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    At(PathBuf),
+    /// Android gibt keinen Pfad her, nur die geöffnete Datei.
+    #[cfg(target_os = "android")]
+    Open(std::fs::File),
+}
+
+/// Der Ordner für den Spielcode. (Android lädt eine Bibliothek nur aus dem privaten Speicher der App.)
+fn code_folder(data: &Path) -> PathBuf {
+    std::env::var_os("FD_CODE_FOLDER").map_or_else(|| data.join("code"), Into::into)
+}
+
+fn prepare(image: Option<Image>, disc: &Path, data: &Path, hidden: bool) -> Step<()> {
+    let (code, chosen) = (code_folder(data), image.is_some());
     // (Gemessen: entpackt 3,8 GB, beim Bauen kommen Compiler und Teile dazu.)
-    let gigabytes = if image.is_some() { 7 } else { 2 };
+    let gigabytes = if chosen { 7 } else { 2 };
     if window::free_space(data).is_some_and(|free| free < gigabytes << 30) {
         return Err(format!("{} {gigabytes} GB.\n{}", t("Zu wenig Platz auf dem Laufwerk. Gebraucht werden etwa", "Not enough space on the drive. Needed are about"), data.display()));
     }
@@ -93,7 +107,7 @@ fn prepare(image: Option<&Path>, disc: &Path, data: &Path, hidden: bool) -> Step
             let _ = std::fs::remove_file(disc.join("sys/main.dol"));
             why
         };
-        if image.is_some() && !hidden && !window::agrees(ask) {
+        if chosen && !hidden && !window::agrees(ask) {
             return Err(again(t("Abgebrochen. Beim nächsten Start kannst du ein anderes Abbild wählen.", "Cancelled. At the next start you can choose another image.").into()));
         }
         return make_code(disc, &code).map_err(|e| again(format!("{}\n{e}", t("Diese Fassung des Spiels geht nicht.", "This version of the game does not work."))));
@@ -101,11 +115,16 @@ fn prepare(image: Option<&Path>, disc: &Path, data: &Path, hidden: bool) -> Step
     make_code(disc, &code).map_err(|e| e.to_string())
 }
 
-fn extract(image: &Path, disc: &Path, code: &Path, key: &Path) -> Step<()> {
-    let text = t("Kopiert die Dateien des Spiels", "Copying the game's files");
+fn extract(image: Image, disc: &Path, code: &Path, key: &Path) -> Step<()> {
+    let text = t("Die Spieldateien werden kopiert", "Copying the game files");
     at(0.0, 0.1, 0.0, text);
     let unreadable = |e: Error| format!("{}\n{e}", t("Das ist kein lesbares Wii-Abbild.", "This is not a Wii disc image that can be read."));
-    let mut image = open_image(image).map_err(unreadable)?;
+    let mut image = match image {
+        Image::At(path) => open_image(&path),
+        #[cfg(target_os = "android")]
+        Image::Open(file) => wii_disc::open_image_file(file),
+    }
+    .map_err(unreadable)?;
     let header = DiscHeader::read(image.as_mut()).map_err(unreadable)?;
     if header.game_id != ID {
         return Err(format!("{} {} ({}).", t("Gebraucht wird Fragile Dreams (R2GP99). Das hier ist", "Fragile Dreams (R2GP99) is needed. This is"), header.title, header.game_id));
@@ -134,7 +153,7 @@ fn make_code(disc: &Path, folder: &Path) -> fd_code::Result<()> {
     let library = fd_code::library(folder);
     if !library.exists() {
         let source = folder.join("source");
-        at(0.1, 0.15, 0.0, t("Übersetzt das Spiel", "Translating the game's code"));
+        at(0.1, 0.15, 0.0, t("Der Spielcode wird übersetzt", "Translating the game code"));
         fd_code::translate(disc, &source)?;
         // Der Compiler des Spielers, wenn er einen hat, sonst einer nur hierfür.
         let own = Toolchain::installed().is_some_and(|own| {
@@ -142,10 +161,13 @@ fn make_code(disc: &Path, folder: &Path) -> fd_code::Result<()> {
             compile_with(&own, &source, folder).inspect_err(|e| eprintln!("[setup] it could not: {e}")).is_ok()
         });
         if !own {
-            let text = t("Lädt den Rust-Compiler (140 MB)", "Downloading the Rust compiler (140 MB)");
-            let fetched = toolchain::get(folder, &|done| at(0.15, 0.25, done, text)).map_err(|e| {
+            let text = t("Der Rust-Compiler wird geladen", "Downloading the Rust compiler");
+            #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+            let mut fetched = toolchain::get(folder, &|done| at(0.15, 0.25, done, text)).map_err(|e| {
                 format!("{}\n{e}", t("Der Rust-Compiler ließ sich nicht laden. Prüfe die Internetverbindung und starte noch einmal.", "The Rust compiler could not be downloaded. Check the internet connection and start again."))
             })?;
+            #[cfg(target_os = "android")]
+            crate::android::complete(&mut fetched)?;
             compile_with(&fetched, &source, folder)?;
         }
     }
@@ -163,13 +185,22 @@ fn clean(folder: &Path) {
 }
 
 fn compile_with(toolchain: &Toolchain, source: &Path, folder: &Path) -> fd_code::Result<()> {
-    let text = t("Baut das Spiel für diesen PC, das dauert ein paar Minuten", "Building the game for this PC, this takes a few minutes");
+    let text = t("Das Spiel wird gebaut, das dauert ein paar Minuten", "Building the game, this takes a few minutes");
     at(0.25, 1.0, 0.0, text);
-    compile::compile(toolchain, fd_code::stamp(), source, folder, compile::jobs(), &|done| at(0.25, 1.0, done, text)).map(drop)
+    compile::compile(toolchain, fd_code::stamp(), source, folder, jobs(), &|done| at(0.25, 1.0, done, text)).map(drop)
 }
 
-/// Ohne Windows nur im Terminal: `--image DATEI`.
+/// So viele Compiler zugleich. (Einer braucht bis zu 700 MB, und Android beendet, wer zu viel nimmt.)
+fn jobs() -> usize {
+    let all = compile::jobs();
+    let free = std::fs::read_to_string("/proc/meminfo").ok().filter(|_| cfg!(target_os = "android"));
+    let free = free.and_then(|text| text.lines().find_map(|line| line.strip_prefix("MemAvailable:")?.trim().trim_end_matches(" kB").parse::<usize>().ok()));
+    free.map_or(all, |kilobytes| all.min(kilobytes / 700_000).max(1))
+}
+
+/// Ohne Windows nur im Terminal: `--image DATEI`. (Auf Android fragt `SetupActivity`.)
 #[cfg(not(windows))]
+#[cfg_attr(target_os = "android", allow(dead_code))]
 mod window {
     use super::Step;
     use std::path::PathBuf;
@@ -263,7 +294,7 @@ pub fn complain(why: &str) {
     unsafe { MessageBoxW(std::ptr::null_mut(), window::wide(why).as_ptr(), window::wide("Fragile Dreams").as_ptr(), MB_ICONERROR) };
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 pub fn complain(_: &str) {}
 
 /// Ein Programm ohne Konsole hat keine Ausgabe: Dann schreibt es nach `log.txt`.

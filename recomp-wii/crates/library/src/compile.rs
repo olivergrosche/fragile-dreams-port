@@ -36,6 +36,16 @@ pub struct Toolchain {
     /// The folder of Android's NDK for this system (`toolchains/llvm/prebuilt/*`), to make the library for arm64
     /// Android with it instead of for this system. The compiler needs Rust's standard library for that too.
     pub android: Option<PathBuf>,
+    /// On Android itself, where no Rust compiler is made for the system: what starts one that is made for musl.
+    pub loader: Option<Loader>,
+}
+
+/// musl's own loader, which starts programs a system without musl does not know how to start.
+#[derive(Clone, Debug)]
+pub struct Loader {
+    pub program: PathBuf,
+    /// The folder of the libraries the compiler has not got with it (`libgcc_s.so.1`).
+    pub libraries: PathBuf,
 }
 
 /// Which functions and branches of the game run, for the compiler to put together what does and keep the rest away.
@@ -94,6 +104,8 @@ static AT_THE_START: extern "C" fn() = wii_counts;
 /// The system the program is for, as the Rust compiler calls it.
 pub const TARGET: &str = if cfg!(windows) {
     "x86_64-pc-windows-gnu"
+} else if cfg!(target_os = "android") {
+    "aarch64-unknown-linux-musl"
 } else if cfg!(target_arch = "aarch64") {
     "aarch64-unknown-linux-gnu"
 } else {
@@ -118,7 +130,7 @@ impl Toolchain {
             let said = quiet(rustc).args(what).stdin(Stdio::null()).output().ok().filter(|said| said.status.success())?;
             Some(String::from_utf8(said.stdout).ok()?.trim().to_string())
         };
-        Some(Toolchain { version: ask(&["--version"])?, sysroot: ask(&["--print", "sysroot"])?.into(), wrapper: None, profile: None, android: Some(ndk) })
+        Some(Toolchain { version: ask(&["--version"])?, sysroot: ask(&["--print", "sysroot"])?.into(), wrapper: None, profile: None, android: Some(ndk), loader: None })
     }
 
     fn target(&self) -> &'static str {
@@ -146,7 +158,7 @@ impl Toolchain {
         if release(&version)? < OLDEST {
             return None;
         }
-        let toolchain = Toolchain { sysroot: ask(&["--print", "sysroot"])?.into(), version, wrapper: None, profile: None, android: None };
+        let toolchain = Toolchain { sysroot: ask(&["--print", "sysroot"])?.into(), version, wrapper: None, profile: None, android: None, loader: None };
         toolchain.whole().then_some(toolchain)
     }
 
@@ -160,7 +172,11 @@ impl Toolchain {
 
     fn rustc(&self) -> Command {
         let rustc = self.sysroot.join("bin").join(format!("rustc{EXE}"));
-        let mut command = quiet(self.wrapper.as_ref().map_or(rustc.as_path(), Path::new));
+        let mut command = self.start(self.wrapper.as_ref().map_or(rustc.as_path(), Path::new));
+        if self.loader.is_some() {
+            // (It would look for itself where the loader is.)
+            command.arg("--sysroot").arg(&self.sysroot);
+        }
         if self.wrapper.is_some() {
             command.arg(rustc);
         }
@@ -177,12 +193,20 @@ impl Toolchain {
         command
     }
 
+    fn start(&self, program: &Path) -> Command {
+        let Some(loader) = &self.loader else { return quiet(program) };
+        let mut command = Command::new(&loader.program);
+        let folders = std::env::join_paths([self.sysroot.join("lib"), loader.libraries.clone()]).unwrap_or_default();
+        command.env_remove("LD_PRELOAD").env_remove("LD_LIBRARY_PATH").arg("--library-path").arg(folders).arg(program);
+        command
+    }
+
     fn libraries(&self) -> PathBuf {
         self.sysroot.join("lib/rustlib").join(TARGET)
     }
 
     fn linker(&self) -> PathBuf {
-        if let Some(ndk) = &self.android {
+        if let Some(ndk) = self.android.as_ref().filter(|_| self.loader.is_none()) {
             return ndk.join("bin").join(format!("ld.lld{EXE}"));
         }
         self.libraries().join("bin").join(format!("rust-lld{EXE}"))
@@ -319,7 +343,7 @@ fn link(toolchain: &Toolchain, objects: &Path, tables: &Path, parts: &[PathBuf],
     }
     if let Some(ndk) = &toolchain.android {
         let system = ndk.join("sysroot/usr/lib").join(ANDROID).join(ANDROID_API);
-        arguments.extend(["-m", "aarch64linux", "-z", "max-page-size=16384", "--hash-style=both", "-soname", "libgamecode.so"].map(Into::into));
+        arguments.extend(["-m", "aarch64linux", "-z", "noexecstack", "-z", "max-page-size=16384", "--hash-style=both", "-soname", "libgamecode.so"].map(Into::into));
         arguments.extend([joined("-L", &system), system.join("crtbegin_so.o").into()]);
     }
     arguments.push("--start-group".into());
@@ -342,8 +366,8 @@ fn link(toolchain: &Toolchain, objects: &Path, tables: &Path, parts: &[PathBuf],
     let list = objects.join("link.txt");
     let quoted = |a: &OsString| format!("\"{}\"\n", a.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""));
     std::fs::write(&list, arguments.iter().map(quoted).collect::<String>())?;
-    let mut linker = quiet(&toolchain.linker());
-    if toolchain.android.is_none() {
+    let mut linker = toolchain.start(&toolchain.linker());
+    if toolchain.android.is_none() || toolchain.loader.is_some() {
         linker.args(["-flavor", "gnu"]);
     }
     run(linker.arg(joined("@", &list)), "the linker")

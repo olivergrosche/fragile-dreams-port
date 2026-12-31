@@ -16,6 +16,7 @@ doctest = false
 egui = { version = "0.29", default-features = false, features = ["default_fonts"] }
 fd-code = { path = "../code" }
 wii-audio.workspace = true
+wii-disc.workspace = true
 wii-dol.workspace = true
 wii-game.workspace = true
 wii-hw.workspace = true

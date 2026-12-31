@@ -14,11 +14,19 @@ const VERSION: &str = "1.100.1";
 /// A part of the compiler: its name, the length of its file and its SHA-256, which Rust's site has beside it.
 struct Part(&'static str, u64, &'static str);
 
+/// Rust's name for Android, whose standard library the compiler needs there.
+const ANDROID: &str = "aarch64-linux-android";
+
 const PARTS: &[Part] = if cfg!(windows) {
     &[
         Part("rustc", 104_204_148, "d22d212fae56034ed225dc690816add8c5c66e79ef9b1bf2099487abec7a7e35"),
         Part("rust-std", 28_129_876, "3a0f58898d137dd68c8cfc3533989914420d7f4135cde62fbefec2d9a83058d6"),
         Part("rust-mingw", 5_486_912, "57952de9d26e918229a67875aac81729e18932592af6c21a2de1224594da63a6"),
+    ]
+} else if cfg!(target_os = "android") {
+    &[
+        Part("rustc", 117_455_192, "eeda24a5c2077d3e9377ee223ac93810d1fe27e5b8e6b6e3475a4158dfa709d4"),
+        Part("rust-std", 30_172_736, "d9daf1a486f35c2fa586ec6404c523bdbb45fc5de4bb491a7e5f8c0f6b798e64"),
     ]
 } else {
     &[
@@ -36,7 +44,8 @@ pub fn get(folder: &Path, progress: &dyn Fn(f32)) -> Result<Toolchain> {
         let total: u64 = PARTS.iter().map(|part| part.1).sum();
         let mut before = 0;
         for Part(name, len, sha256) in PARTS {
-            let name = format!("{name}-{VERSION}-{TARGET}.tar.xz");
+            let target = if cfg!(target_os = "android") && *name == "rust-std" { ANDROID } else { TARGET };
+            let name = format!("{name}-{VERSION}-{target}.tar.xz");
             let file = folder.join(&name);
             if !file.exists() {
                 recomp_update::net::download(&format!("{SITE}/{name}"), sha256, &file, &|have| progress((before + have) as f32 / total as f32))?;
@@ -47,7 +56,7 @@ pub fn get(folder: &Path, progress: &dyn Fn(f32)) -> Result<Toolchain> {
         }
         std::fs::rename(&partial, &sysroot)?;
     }
-    Ok(Toolchain { sysroot, version: format!("rustc {VERSION}"), wrapper: None, profile: None, android: None })
+    Ok(Toolchain { sysroot, version: format!("rustc {VERSION}"), wrapper: None, profile: None, android: None, loader: None })
 }
 
 /// Removes what [`get`] left in `folder`.

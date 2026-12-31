@@ -323,7 +323,7 @@ impl Start<'_> {
     }
 
     fn begin(&mut self, image: Option<PathBuf>) -> Step<()> {
-        self.work = Some(setup::begin(image, self.disc, self.data, self.hidden)?);
+        self.work = Some(setup::begin(image.map(setup::Image::At), self.disc, self.data, self.hidden)?);
         self.go(Page::Working);
         Ok(())
     }

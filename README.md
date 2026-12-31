@@ -5,7 +5,7 @@ Android. It is a static recompilation: the game's PowerPC code is translated to 
 your device, and the graphics commands are drawn with Vulkan. There is no emulator in it.
 
 **There are no game files here.** You need a disc image of your own copy, and the game is
-translated on your own PC. This project is not connected with Bandai Namco, tri-Crescendo or Nintendo.
+translated on your own device. This project is not connected with Bandai Namco, tri-Crescendo or Nintendo.
 
 ## What it adds
 
@@ -93,6 +93,21 @@ pressed when you tap it, until you tap it again. C crouches. The cross at the up
 
 **A new version**: close the game and copy the files from the new zip over the old ones. The folder `data`, with your game and your
 saves, stays. Sometimes the game's code is then built once more.
+
+## Playing on Android
+
+You need an arm64 device of about 2021 or newer (Cortex-A78, ARMv8.2) with Android 12 or newer and Vulkan 1.3, and about 7 GB of
+free space in addition to the image.
+
+1. Copy your disc image to the device, preferably into the `Download` folder.
+2. Download the `.apk` from the [releases](https://github.com/olivergrosche/fragile-dreams-port/releases) on the device and install it. Android
+   will ask you to allow your browser to install apps.
+3. Start the app and choose the image. The app copies the game files and builds the game on your device. To do this it downloads the
+   Rust compiler from rust-lang.org (150 MB), which it removes afterwards. On the tablet we tested, this took about two minutes. Please keep the app open until it is done.
+   You can then delete the image from the device.
+
+Later starts go straight into the game. After an app update, the game may have to be built again.
+Your saves are in `Android/data/io.super7.fragiledreams/files/nand`. **Android deletes them if you uninstall the app.**
 
 ## Building
 
