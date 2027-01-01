@@ -19,6 +19,7 @@ pub enum Row {
     Volume,
     CameraSpeed,
     CameraInvert,
+    CameraDistance,
     FreeWalk,
     Shooter,
     WiiRemote,
@@ -43,7 +44,7 @@ const PHONE: bool = cfg!(target_os = "android");
 
 fn rows() -> impl Iterator<Item = Row> {
     use Row::*;
-    [Back, SaveNow, FullScreen, Lines, Volume, CameraSpeed, CameraInvert, FreeWalk, Shooter, WiiRemote, Tempo, Experience, SearchHelp, TouchSize, TouchOpacity, StartWindow, Quit]
+    [Back, SaveNow, FullScreen, Lines, Volume, CameraSpeed, CameraInvert, CameraDistance, FreeWalk, Shooter, WiiRemote, Tempo, Experience, SearchHelp, TouchSize, TouchOpacity, StartWindow, Quit]
         .into_iter()
         .filter(|row| match row {
             FullScreen | StartWindow | WiiRemote => !PHONE,
@@ -78,6 +79,7 @@ impl Row {
             Row::Volume => t("Lautstärke", "Volume"),
             Row::CameraSpeed => t("Kameratempo", "Camera speed"),
             Row::CameraInvert => t("Kamera hoch/runter umkehren", "Invert camera up/down"),
+            Row::CameraDistance => t("Kameraabstand", "Camera distance"),
             Row::FreeWalk => t("Freies Laufen", "Free running"),
             Row::Shooter => t("Zielen wie im Shooter", "Shooter aiming"),
             Row::WiiRemote => t("Echte Wii-Fernbedienung", "Real Wii Remote"),
@@ -104,9 +106,10 @@ impl Row {
             },
             Row::Experience => t("So viel mehr bringt jeder besiegte Gegner.", "How much more each beaten enemy brings."),
             Row::CameraSpeed | Row::CameraInvert => t("Für Controller und Touch, beim Zielen wie im Shooter auch für die Maus.", "For gamepad and touch, with shooter aiming for the mouse too."),
+            Row::CameraDistance => t("Näher heran stößt die Kamera seltener an, weiter weg sieht man mehr.", "Closer, the camera runs into things less; further away, you see more."),
             Row::FreeWalk => t("Seto läuft in jede Richtung, statt rückwärts zu gehen.", "Seto runs in any direction instead of walking backwards."),
             Row::Shooter => if PHONE { t("Wischen oder rechter Stick drehen Kamera, Lampe und Seto zusammen.", "Swiping or the right stick turns camera, lamp and Seto together.") } else { t("Rechter Stick oder Maus drehen Kamera, Lampe und Seto zusammen.", "Right stick or mouse turn camera, lamp and Seto together.") },
-            Row::WiiRemote => t("Noch ungetestet. Erst per Bluetooth koppeln; mit Nunchuk und Sensorleiste.", "Not tested yet. Pair it by Bluetooth first; with Nunchuk and sensor bar."),
+            Row::WiiRemote => t("Erst per Bluetooth koppeln; mit Nunchuk und Sensorleiste.", "Pair it by Bluetooth first; with Nunchuk and sensor bar."),
             Row::Tempo => t("Alles läuft doppelt so schnell, auch die Filme.", "Everything runs twice as fast, the films too."),
             Row::SearchHelp => t("So laut hörst du das Gesuchte. Plötzlich still: Du stehst davor.", "How loud what you seek is. Suddenly quiet: it is right there."),
             Row::StartWindow => t("Aus: Es geht gleich ins Spiel. Dort steht dieser Schalter im Menü (F2).", "Off: the game starts at once. This switch is in its menu too (F2)."),
@@ -124,6 +127,7 @@ impl Row {
             Row::Volume => format!("{} %", o.volume),
             Row::CameraSpeed => format!("{} %", o.camera_speed),
             Row::CameraInvert => on(o.camera_invert),
+            Row::CameraDistance => format!("{} %", o.camera_distance),
             Row::FreeWalk => on(o.free_walk),
             Row::Shooter => on(o.shooter),
             Row::WiiRemote => [t("Aus", "Off"), t("Leiste unten", "Bar below"), t("Leiste oben", "Bar above")][o.wii_remote.min(2) as usize].into(),
@@ -144,6 +148,7 @@ impl Row {
             Row::Volume => o.volume = slide(o.volume, 10, 0, 100, up),
             Row::CameraSpeed => o.camera_speed = slide(o.camera_speed, 10, 30, 200, up),
             Row::CameraInvert => o.camera_invert = !o.camera_invert,
+            Row::CameraDistance => o.camera_distance = slide(o.camera_distance, 10, 60, 160, up),
             Row::FreeWalk => o.free_walk = !o.free_walk,
             Row::Shooter => o.shooter = !o.shooter,
             Row::WiiRemote => o.wii_remote = step(&[0, 1, 2], o.wii_remote, up),

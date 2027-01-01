@@ -17,6 +17,7 @@ pub struct Options {
     pub volume: u32,
     pub camera_speed: u32,
     pub camera_invert: bool,
+    pub camera_distance: u32,
     pub free_walk: bool,
     pub shooter: bool,
     /// Eine echte Wii-Fernbedienung: 0 aus, 1 mit der Sensorleiste unter, 2 über dem Bild.
@@ -40,6 +41,7 @@ impl Default for Options {
             volume: 100,
             camera_speed: 100,
             camera_invert: false,
+            camera_distance: 100,
             free_walk: false,
             shooter: false,
             wii_remote: 0,
@@ -55,7 +57,7 @@ impl Default for Options {
 
 macro_rules! fields {
     ($each:ident) => {
-        $each!(start_window full_screen lines volume camera_speed camera_invert free_walk shooter wii_remote tempo experience search_help touch_size touch_opacity)
+        $each!(start_window full_screen lines volume camera_speed camera_invert camera_distance free_walk shooter wii_remote tempo experience search_help touch_size touch_opacity)
     };
 }
 
@@ -80,6 +82,7 @@ impl Options {
         options.camera_speed = options.camera_speed.clamp(30, 200);
         options.tempo = options.tempo.clamp(1, 2);
         options.wii_remote = options.wii_remote.min(2);
+        options.camera_distance = options.camera_distance.clamp(60, 160);
         options.touch_size = options.touch_size.clamp(60, 160);
         options.touch_opacity = options.touch_opacity.clamp(20, 100);
         options
@@ -109,6 +112,7 @@ impl Options {
         sound::set_volume(if mute { 0.0 } else { self.volume as f32 / 100.0 });
         aim::CAMERA_SPEED.store(self.camera_speed, Relaxed);
         aim::CAMERA_INVERT.store(self.camera_invert, Relaxed);
+        aim::CAMERA_DISTANCE.store(self.camera_distance, Relaxed);
         aim::FREE_WALK.store(self.free_walk, Relaxed);
         aim::SHOOTER.store(self.shooter, Relaxed);
         qol::EXPERIENCE.store(self.experience, Relaxed);

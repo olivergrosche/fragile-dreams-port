@@ -43,7 +43,6 @@ Tried so far:
 Known limits:
 
 - The bow and the bosses have not been tried with free running and shooter aiming.
-- **Real Wii Remotes have not been tried at all**: we have none. You can switch them on in the menu on Windows, and we are glad to hear how it goes.
 - "Save now" has been tried in a few places only. Save at the campfires as well.
 - The voices and sounds that came out of the Wii Remote come out of the speakers with everything else. The speaker setting in the
   game's options does nothing.
@@ -100,10 +99,10 @@ Two switches in the port's menu, both off at first. They work with keyboard and 
 - **Shooter aiming**: the right stick, the mouse or a swipe turns the camera, the lamp and Seto together, up and down too. The camera
   looks over his right shoulder, and the light stays in the middle of the picture.
 
-### A real Wii Remote (Windows, not tried yet)
+### A real Wii Remote (Windows)
 
 Pair it with Windows by Bluetooth, plug in the Nunchuk, and choose in the port's menu under "Real Wii Remote" whether your sensor bar is below
-or above the picture.
+or above the picture. A player has tried it: pointer, buttons and Nunchuk work. We have none ourselves.
 
 **Touch** (Android): the left half walks, the right half looks around. A tap points there and is A. B stays
 pressed when you tap it, until you tap it again. C crouches. The cross at the upper left opens the game's menus, "Ear" makes your companion speak.

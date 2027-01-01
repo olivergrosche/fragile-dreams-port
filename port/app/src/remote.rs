@@ -98,6 +98,7 @@ extern "C" fn hle_kpad_read(c: &mut Cpu) {
         if !crate::script::plays() {
             remote.pointer = crate::aim::pointer(remote.pointer, remote.buttons, remote.stick);
             remote.buttons = crate::aim::centre(remote.buttons);
+            remote.stick = crate::aim::full_push(remote.stick);
         }
         // Wie ein Telefon ans Ohr gehalten spricht der Begleiter (8001b4fc: höchstens 25° neben dieser Haltung). Geschüttelt wird im Spiel nie.
         if std::mem::take(&mut remote.shake) {

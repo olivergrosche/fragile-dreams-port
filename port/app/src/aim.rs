@@ -31,6 +31,20 @@ pub static LEAVE_THE_MOUSE: AtomicBool = AtomicBool::new(false);
 /// In Prozent.
 pub static CAMERA_SPEED: AtomicU32 = AtomicU32::new(100);
 pub static CAMERA_INVERT: AtomicBool = AtomicBool::new(false);
+/// Wie weit die Kamera hinter ihm steht, in Prozent des Gewohnten.
+pub static CAMERA_DISTANCE: AtomicU32 = AtomicU32::new(100);
+
+fn distance() -> f32 {
+    CAMERA_DISTANCE.load(Relaxed) as f32 / 100.0
+}
+
+/// Der Stick des Nunchuks für das Spiel: Erst ab 99 % rennt Seto, und so weit kommen ausgeleierte und manche neue Sticks nicht mehr.
+pub fn full_push([x, y]: [f32; 2]) -> [f32; 2] {
+    const ENOUGH: f32 = 0.8;
+    let far = x.hypot(y);
+    let by = if far > ENOUGH { 1.0 / far } else { 1.0 / ENOUGH };
+    [x * by, y * by]
+}
 
 /// Was der Spieler gerade sieht.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -545,7 +559,7 @@ extern "C" fn hle_camera_behind(c: &mut Cpu) {
     let reach = [camera + 0x10B8, camera + 0x10BC];
     let before = reach.map(|at| c.mem.rf32(at));
     for (at, value) in reach.into_iter().zip(before) {
-        c.mem.wf32(at, value * (1.0 + (FURTHER - 1.0) * shoulder / SHOULDER));
+        c.mem.wf32(at, value * distance() * (1.0 + (FURTHER - 1.0) * shoulder / SHOULDER));
     }
     // Das Spiel richtet sie selbst auf einen Punkt über ihm: Kippen heißt, sie und diesen Punkt zu heben oder zu senken.
     let tilt = tilt(turn[1], shooter);
@@ -693,7 +707,7 @@ fn place_softly(c: &mut Cpu, camera: u32, object: u32) {
     let up = if tilt == 0.0 { 0.0 } else { lift(tilt, height, reach) };
     (c.f[1].0, c.f[1].1) = (f64::from(height + up), f64::from(height + up));
     let farthest = c.mem.rf32(camera + 0x10BC);
-    c.mem.wf32(camera + 0x10BC, farthest * (1.0 + (FURTHER - 1.0) * shoulder / SHOULDER));
+    c.mem.wf32(camera + 0x10BC, farthest * distance() * (1.0 + (FURTHER - 1.0) * shoulder / SHOULDER));
     beside(c, camera, object, shoulder, |c| original(0x8000_c000, c));
     c.mem.wf32(camera + 0x10BC, farthest);
     if let Some(player) = followed(c, camera).filter(|_| tilt != 0.0) {
@@ -737,7 +751,13 @@ extern "C" fn hle_camera_place(c: &mut Cpu) {
     } else if c.lr == HELD_BY_THE_GAME && (shoulder > 0.0 || STATE.lock().unwrap().tilt != 0.0) {
         place_softly(c, camera, object);
     } else {
+        // (Aus `8000b20c` heraus ist der Abstand schon eingestellt.)
+        let farthest = c.mem.rf32(camera + 0x10BC);
+        if c.lr != FOLLOWS {
+            c.mem.wf32(camera + 0x10BC, farthest * distance());
+        }
         beside(c, camera, object, shoulder, |c| original(0x8000_c000, c));
+        c.mem.wf32(camera + 0x10BC, farthest);
     }
     if turned {
         // Unter einem Zentimeter Weg stellt das Spiel die Kamera zurück: Langsames Drehen käme nie an.
@@ -1064,6 +1084,13 @@ mod tests {
         let side = lit(std::f32::consts::FRAC_PI_2, &mut away);
         assert!(side[0] > 1.0 && (side[2] - he[2]).abs() < 0.1, "zur Seite: {side:?}");
         assert_eq!(steady(point, he, std::f32::consts::PI, camera, f32::MAX, &mut away).0, point, "Wer schlägt, steht gleich richtig");
+    }
+
+    #[test]
+    fn a_worn_stick_still_makes_him_run() {
+        let far = |v: [f32; 2]| { let [x, y] = full_push(v); x.hypot(y) };
+        assert!(far([0.82, 0.0]) > 0.99 && far([0.6, 0.6]) > 0.99 && far([1.0, 0.0]) < 1.001);
+        assert!(far([0.5, 0.0]) < 0.7 && full_push([0.0; 2]) == [0.0; 2]);
     }
 
     #[test]
