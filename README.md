@@ -99,6 +99,10 @@ Two switches in the port's menu, both off at first. They work with keyboard and 
 - **Shooter aiming**: the right stick, the mouse or a swipe turns the camera, the lamp and Seto together, up and down too. The camera
   looks over his right shoulder, and the light stays in the middle of the picture.
 
+**Gyro aiming** is a third entry, off at first: turn and tilt the gamepad (on Android also the tablet itself) to aim, only in first person or
+always, with its own speed. It needs a gamepad with motion sensors, such as the DualSense; Xbox gamepads have none. On Windows it also needs
+`SDL3.dll`, which is in the zip, beside the program. We have no such gamepad and have only tried it with made-up sensor values.
+
 ### A real Wii Remote (Windows)
 
 Pair it with Windows by Bluetooth, plug in the Nunchuk, and choose in the port's menu under "Real Wii Remote" whether your sensor bar is below

@@ -38,6 +38,11 @@ fn distance() -> f32 {
     CAMERA_DISTANCE.load(Relaxed) as f32 / 100.0
 }
 
+/// Zielen durch Bewegen: 0 aus, 1 nur im Blick aus den Augen, 2 immer.
+pub static GYRO: AtomicU32 = AtomicU32::new(0);
+/// In Prozent: Bei 100 dreht sich die Kamera so weit wie der Controller.
+pub static GYRO_SPEED: AtomicU32 = AtomicU32::new(100);
+
 /// Der Stick des Nunchuks für das Spiel: Erst ab 99 % rennt Seto, und so weit kommen ausgeleierte und manche neue Sticks nicht mehr.
 pub fn full_push([x, y]: [f32; 2]) -> [f32; 2] {
     const ENOUGH: f32 = 0.8;
@@ -143,6 +148,24 @@ impl Aim {
         let edge = LEAN.max(self.at[axis].abs());
         self.at[axis] = wanted.clamp(-edge, edge);
         (wanted - self.at[axis]) * 1.2 + push * strong * speed * dt
+    }
+
+    /// Der Controller (oder das Tablet) wurde gedreht, `by` nach rechts und unten in halben Bildern. Wie im Shooter dreht das die Kamera, sonst
+    /// zeigt er wie die Fernbedienung selbst, und am Rand dreht das Spiel. Zurück kommt, wie weit sich die Kamera dreht.
+    fn gyro(&mut self, view: View, by: [f32; 2], shooter: bool) -> [f32; 2] {
+        if view == View::Menu {
+            return [0.0; 2];
+        }
+        if shooter {
+            let half = wii_input::TURN_ACROSS / 2.0;
+            return self.look([by[0] * half, -by[1] * half], 0.0);
+        }
+        self.at = [0, 1].map(|axis| {
+            let edge = HIGHEST.max(self.at[axis].abs());
+            (self.at[axis] + by[axis]).clamp(-edge, edge)
+        });
+        self.turned = false;
+        [0.0; 2]
     }
 
     /// Der Blick kam um so viel nicht weiter nach oben, wie er sollte: Dann geht der Zeiger weiter.
@@ -338,6 +361,7 @@ fn point(by_mouse: Option<[f32; 2]>) -> Option<[f32; 2]> {
         state.mouse = None;
         state.held = false;
         let_the_mouse_go();
+        wii_input::take_turn();
         if view != View::Menu && by_mouse.is_some_and(|at| at[0].abs() > EDGE) {
             state.aimed = state.last;
         }
@@ -356,9 +380,16 @@ fn point(by_mouse: Option<[f32; 2]>) -> Option<[f32; 2]> {
         eprintln!("[steuerung] {view:?}");
     }
     wii_input::set_menu_pick(view == View::Menu);
-    touch::set_stands(view == View::Eyes);
+    // (Mit „Freies Laufen“ geht er auch in diesem Blick, also läuft man dort mit der linken Hälfte.)
+    touch::set_stands(view == View::Eyes && !FREE_WALK.load(Relaxed));
     let speed = CAMERA_SPEED.load(Relaxed) as f32 / 100.0;
     let up = if CAMERA_INVERT.load(Relaxed) { -1.0 } else { 1.0 };
+    let (by, moved) = wii_input::take_turn();
+    let feels = match GYRO.load(Relaxed) {
+        0 => false,
+        1 => view == View::Eyes,
+        _ => view != View::Menu,
+    } && (pad.is_some() || fingers);
     let by_look = pad.is_none() && !fingers && view != View::Menu && SHOOTER.load(Relaxed);
     if !by_look {
         state.held = false;
@@ -409,6 +440,14 @@ fn point(by_mouse: Option<[f32; 2]>) -> Option<[f32; 2]> {
         return state.mouse;
     };
     state.turn = [state.turn[0] + turn[0], state.turn[1] + turn[1]];
+    if feels {
+        let fast = GYRO_SPEED.load(Relaxed) as f32 / 100.0;
+        let turn = state.aim.gyro(view, by.map(|v| v * fast), SHOOTER.load(Relaxed));
+        state.turn = [state.turn[0] + turn[0], state.turn[1] + turn[1]];
+        if moved {
+            state.aimed = Some(now);
+        }
+    }
     Some(state.aim.at)
 }
 
@@ -1084,6 +1123,21 @@ mod tests {
         let side = lit(std::f32::consts::FRAC_PI_2, &mut away);
         assert!(side[0] > 1.0 && (side[2] - he[2]).abs() < 0.1, "zur Seite: {side:?}");
         assert_eq!(steady(point, he, std::f32::consts::PI, camera, f32::MAX, &mut away).0, point, "Wer schlägt, steht gleich richtig");
+    }
+
+    #[test]
+    fn turning_the_controller_turns_the_camera_or_points() {
+        let mut aim = Aim::default();
+        // Zwei halbe Bilder sind 35 Grad.
+        let [right, up] = aim.gyro(View::Behind, [2.0, -2.0], true);
+        assert!((right.to_degrees() - 35.0).abs() < 0.1 && (up.to_degrees() - 35.0).abs() < 0.1);
+        assert_eq!(aim.at, [0.0; 2]);
+        assert_eq!(aim.gyro(View::Behind, [0.3, 0.2], false), [0.0; 2]);
+        assert_eq!(aim.at, [0.3, 0.2]);
+        aim.gyro(View::Eyes, [5.0, 5.0], false);
+        assert_eq!(aim.at, [HIGHEST; 2]);
+        let before = aim.at;
+        assert_eq!((aim.gyro(View::Menu, [1.0, 1.0], true), aim.at), ([0.0; 2], before));
     }
 
     #[test]

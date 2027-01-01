@@ -22,6 +22,9 @@ pub struct Options {
     pub shooter: bool,
     /// Eine echte Wii-Fernbedienung: 0 aus, 1 mit der Sensorleiste unter, 2 über dem Bild.
     pub wii_remote: u32,
+    /// Zielen durch Bewegen: 0 aus, 1 im Blick aus den Augen, 2 immer.
+    pub gyro: u32,
+    pub gyro_speed: u32,
     pub tempo: u32,
     /// So viele Punkte statt einem.
     pub experience: u32,
@@ -45,6 +48,8 @@ impl Default for Options {
             free_walk: false,
             shooter: false,
             wii_remote: 0,
+            gyro: 0,
+            gyro_speed: 100,
             tempo: 1,
             experience: 1,
             search_help: false,
@@ -57,7 +62,7 @@ impl Default for Options {
 
 macro_rules! fields {
     ($each:ident) => {
-        $each!(start_window full_screen lines volume camera_speed camera_invert camera_distance free_walk shooter wii_remote tempo experience search_help touch_size touch_opacity)
+        $each!(start_window full_screen lines volume camera_speed camera_invert camera_distance free_walk shooter gyro gyro_speed wii_remote tempo experience search_help touch_size touch_opacity)
     };
 }
 
@@ -82,6 +87,8 @@ impl Options {
         options.camera_speed = options.camera_speed.clamp(30, 200);
         options.tempo = options.tempo.clamp(1, 2);
         options.wii_remote = options.wii_remote.min(2);
+        options.gyro = options.gyro.min(2);
+        options.gyro_speed = options.gyro_speed.clamp(30, 400);
         options.camera_distance = options.camera_distance.clamp(60, 160);
         options.touch_size = options.touch_size.clamp(60, 160);
         options.touch_opacity = options.touch_opacity.clamp(20, 100);
@@ -112,6 +119,8 @@ impl Options {
         sound::set_volume(if mute { 0.0 } else { self.volume as f32 / 100.0 });
         aim::CAMERA_SPEED.store(self.camera_speed, Relaxed);
         aim::CAMERA_INVERT.store(self.camera_invert, Relaxed);
+        aim::GYRO.store(self.gyro, Relaxed);
+        aim::GYRO_SPEED.store(self.gyro_speed, Relaxed);
         aim::CAMERA_DISTANCE.store(self.camera_distance, Relaxed);
         aim::FREE_WALK.store(self.free_walk, Relaxed);
         aim::SHOOTER.store(self.shooter, Relaxed);

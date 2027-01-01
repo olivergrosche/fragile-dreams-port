@@ -22,6 +22,8 @@ pub enum Row {
     CameraDistance,
     FreeWalk,
     Shooter,
+    Gyro,
+    GyroSpeed,
     WiiRemote,
     Tempo,
     Experience,
@@ -44,7 +46,7 @@ const PHONE: bool = cfg!(target_os = "android");
 
 fn rows() -> impl Iterator<Item = Row> {
     use Row::*;
-    [Back, SaveNow, FullScreen, Lines, Volume, CameraSpeed, CameraInvert, CameraDistance, FreeWalk, Shooter, WiiRemote, Tempo, Experience, SearchHelp, TouchSize, TouchOpacity, StartWindow, Quit]
+    [Back, SaveNow, FullScreen, Lines, Volume, CameraSpeed, CameraInvert, CameraDistance, FreeWalk, Shooter, Gyro, GyroSpeed, WiiRemote, Tempo, Experience, SearchHelp, TouchSize, TouchOpacity, StartWindow, Quit]
         .into_iter()
         .filter(|row| match row {
             FullScreen | StartWindow | WiiRemote => !PHONE,
@@ -82,6 +84,8 @@ impl Row {
             Row::CameraDistance => t("Kameraabstand", "Camera distance"),
             Row::FreeWalk => t("Freies Laufen", "Free running"),
             Row::Shooter => t("Zielen wie im Shooter", "Shooter aiming"),
+            Row::Gyro => t("Zielen durch Bewegen", "Gyro aiming"),
+            Row::GyroSpeed => t("Tempo beim Bewegen", "Gyro speed"),
             Row::WiiRemote => t("Echte Wii-Fernbedienung", "Real Wii Remote"),
             Row::Tempo => t("Spieltempo", "Game speed"),
             Row::Experience => t("Erfahrung", "Experience"),
@@ -109,6 +113,7 @@ impl Row {
             Row::CameraDistance => t("Näher heran stößt die Kamera seltener an, weiter weg sieht man mehr.", "Closer, the camera runs into things less; further away, you see more."),
             Row::FreeWalk => t("Seto läuft in jede Richtung, statt rückwärts zu gehen.", "Seto runs in any direction instead of walking backwards."),
             Row::Shooter => if PHONE { t("Wischen oder rechter Stick drehen Kamera, Lampe und Seto zusammen.", "Swiping or the right stick turns camera, lamp and Seto together.") } else { t("Rechter Stick oder Maus drehen Kamera, Lampe und Seto zusammen.", "Right stick or mouse turn camera, lamp and Seto together.") },
+            Row::Gyro | Row::GyroSpeed => if PHONE { t("Tablet oder Controller drehen und neigen, zum feinen Zielen.", "Turn and tilt the tablet or the gamepad to aim finely.") } else { t("Controller mit Bewegungssensor drehen und neigen, etwa den DualSense.", "Turn and tilt a gamepad with motion sensors, such as the DualSense.") },
             Row::WiiRemote => t("Erst per Bluetooth koppeln; mit Nunchuk und Sensorleiste.", "Pair it by Bluetooth first; with Nunchuk and sensor bar."),
             Row::Tempo => t("Alles läuft doppelt so schnell, auch die Filme.", "Everything runs twice as fast, the films too."),
             Row::SearchHelp => t("So laut hörst du das Gesuchte. Plötzlich still: Du stehst davor.", "How loud what you seek is. Suddenly quiet: it is right there."),
@@ -130,6 +135,8 @@ impl Row {
             Row::CameraDistance => format!("{} %", o.camera_distance),
             Row::FreeWalk => on(o.free_walk),
             Row::Shooter => on(o.shooter),
+            Row::Gyro => [t("Aus", "Off"), t("In der Ich-Sicht", "First person"), t("Immer", "Always")][o.gyro.min(2) as usize].into(),
+            Row::GyroSpeed => format!("{} %", o.gyro_speed),
             Row::WiiRemote => [t("Aus", "Off"), t("Leiste unten", "Bar below"), t("Leiste oben", "Bar above")][o.wii_remote.min(2) as usize].into(),
             Row::Tempo => format!("{}×", o.tempo),
             Row::Experience => format!("{}×", o.experience),
@@ -151,6 +158,8 @@ impl Row {
             Row::CameraDistance => o.camera_distance = slide(o.camera_distance, 10, 60, 160, up),
             Row::FreeWalk => o.free_walk = !o.free_walk,
             Row::Shooter => o.shooter = !o.shooter,
+            Row::Gyro => o.gyro = step(&[0, 1, 2], o.gyro, up),
+            Row::GyroSpeed => o.gyro_speed = slide(o.gyro_speed, 10, 30, 400, up),
             Row::WiiRemote => o.wii_remote = step(&[0, 1, 2], o.wii_remote, up),
             Row::Tempo => o.tempo = step(&[1, 2], o.tempo, up),
             Row::Experience => o.experience = step(&EXPERIENCE, o.experience, up),

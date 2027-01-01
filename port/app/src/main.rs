@@ -230,6 +230,8 @@ fn play() -> AnyResult<()> {
         }
         sink(frame);
     }));
+    #[cfg(target_os = "android")]
+    android::feel_the_tablet();
     wii_hw::set_field_gate(wii_render::frames_full);
     std::thread::Builder::new().name("guest main".into()).stack_size(MAIN_THREAD_STACK).spawn(move || {
         #[cfg(target_os = "android")]
