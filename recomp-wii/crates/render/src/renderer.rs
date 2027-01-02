@@ -2267,6 +2267,11 @@ pub trait Blend {
     fn fill(&self, out: &mut [u32]);
     /// Each command's blocks (a command without draws has any; none at all: the frame's own).
     fn blocks(&self) -> &[Blocks];
+    /// Hands over the points that are elsewhere between the two frames, each run with its byte in the
+    /// frame's vertices; and says whether there are any.
+    fn bend(&self, _put: &mut dyn FnMut(usize, &[u8])) -> bool {
+        false
+    }
     /// Between the same two frames, what [`Blend::words`], [`Blend::blocks`] and the draws' blocks in
     /// the picture before (for motion vectors) go by besides: alike, they are the same.
     fn layout(&self) -> u32;
@@ -2298,6 +2303,10 @@ impl<'a> Remembering<'a> {
 impl Blend for Remembering<'_> {
     fn words(&self) -> usize {
         self.blend.words()
+    }
+
+    fn bend(&self, put: &mut dyn FnMut(usize, &[u8])) -> bool {
+        self.blend.bend(put)
     }
 
     fn fill(&self, out: &mut [u32]) {
@@ -7115,6 +7124,12 @@ impl Renderer {
                 pf.indices.write(0, index_bytes);
                 pf.consts.write(0, const_bytes);
                 pf.holds = frame.number;
+            }
+            // (Then they are not the frame's own any more: the next picture of it writes them again.)
+            if let Some(blend) = blended
+                && blend.bend(&mut |at, points| pf.vertices.write(at, points))
+            {
+                pf.holds = 0;
             }
             // The blended blocks go straight into the buffer, after the frame's own words.
             if let Some(blend) = blended {

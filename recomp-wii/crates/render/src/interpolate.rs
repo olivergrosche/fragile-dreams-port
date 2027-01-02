@@ -33,6 +33,7 @@
 //! or with the others of its group, like everything around it. When the camera cut to another
 //! view, nothing is blended.
 
+use wii_gx::vertex::VERTEX_SIZE;
 use wii_gx::frame::{Blocks, COPY_ID, Command, Draw, Frame, Topology};
 // Not the standard library's maps: pairing hashes every draw of both frames several times, and
 // nothing here depends on the maps' order.
@@ -131,6 +132,9 @@ const OTHER_MOTIONS: usize = 4;
 const GROUP_SAMPLES: usize = 48;
 const NEARER: f32 = 0.7;
 const NEARER_BY: f32 = 0.25;
+
+/// As far apart as this (a share of how far away they are), two of a kind are next to each other.
+const NEXT_TO: f32 = 0.25;
 
 /// A group this large has a drift of its own, if its members share one.
 const DRIFT_MIN_PAIRS: usize = 3;
@@ -449,6 +453,23 @@ struct DrawJobs {
     own: bool,
 }
 
+/// A thing whose points the game works out itself every frame (Fragile Dreams bends its figures so, where
+/// others leave it to the graphics processor's matrices): where its points are in each frame's vertices.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Body {
+    a: u32,
+    b: u32,
+    count: u32,
+}
+
+/// So many of a draw's corners tell whether the game bent it.
+const BENT_CORNERS: u32 = 8;
+
+/// A body's points may go at most this many times its size between two frames; further, it was put there.
+const BODY_MOVES: f32 = 1.5;
+/// Of things written directly only what has this many corners is a body: not a particle's square.
+const BODY_CORNERS: u32 = 24;
+
 /// How a later frame's draws pair with the frame before's: work out once per pair of frames,
 /// then [`Pairing::fill`] at any point between them.
 #[derive(Default)]
@@ -476,6 +497,8 @@ pub struct Pairing {
     pub camera: Option<Motion>,
     /// The camera cut to another view: nothing is blended.
     pub cut: bool,
+    /// What bends from one frame to the next, and is moved point by point.
+    bodies: Vec<Body>,
 }
 
 /// What identifies a draw across frames, before counting instances: where it came from, and how
@@ -594,6 +617,21 @@ fn pair_instances(
     }
     mutual(&from, &to, bs.len(), |k, n| pairs.push((as_[k], bs[n])));
     motion
+}
+
+/// The movement of draw `j` of frame `b`, which was not there before: `motion`, and what the nearest of
+/// those like it (`like`) that was there did besides. None if none of them is near it.
+fn as_the_one_beside(a: &Frame, b: &Frame, j: usize, motion: &Motion, like: &[usize], match_of: &[Option<usize>]) -> Option<Motion> {
+    let at = |f: &Frame, i: usize| draw(f, i).and_then(|d| position(f, d));
+    let here = translation(&at(b, j)?);
+    let apart = |p: [f32; 3], q: [f32; 3]| length(std::array::from_fn(|c| p[c] - q[c]));
+    let was_there = like.iter().filter_map(|&n| Some((match_of[n]?, translation(&at(b, n)?))));
+    let (gap, i, now) = was_there.map(|(i, now)| (apart(here, now), i, now)).min_by(|p, q| p.0.total_cmp(&q.0))?;
+    if gap > NEXT_TO * length(here) {
+        return None;
+    }
+    let before = motion.point(translation(&at(a, i)?));
+    (!too_far(before, now)).then(|| motion.then_shifted(std::array::from_fn(|c| now[c] - before[c])))
 }
 
 /// Whether instance `n` of `to` may well be the `n`-th of `from`: it is not much further from that
@@ -836,6 +874,56 @@ fn projection(frame: &Frame, d: &Draw) -> Option<[u32; 7]> {
     Some(std::array::from_fn(|i| regs[PROJECTION.start + i]))
 }
 
+/// The points of a draw in the frame's own vertices: the first, how many, and the draw's corners counted
+/// from it.
+fn points<'a>(f: &'a Frame, d: &Draw) -> Option<(u32, u32, impl Iterator<Item = u32> + 'a)> {
+    if d.geometry != 0 {
+        return None;
+    }
+    let corners = f.indices.get(d.first_index as usize..(d.first_index + d.index_count) as usize)?;
+    let (first, last) = corners.iter().fold((u32::MAX, 0), |(low, high), &i| (low.min(i), high.max(i)));
+    (first <= last && (last as usize + 1) * VERTEX_SIZE <= f.vertices.len()).then(|| (first, last - first + 1, corners.iter().map(move |i| i - first)))
+}
+
+/// Three numbers of vertex `n`, from byte `at` of it.
+fn three(vertices: &[u8], n: u32, at: usize) -> [f32; 3] {
+    let at = n as usize * VERTEX_SIZE + at;
+    std::array::from_fn(|c| f32::from_ne_bytes(vertices[at + 4 * c..at + 4 * c + 4].try_into().unwrap()))
+}
+
+/// Whether the points of a draw alone of its kind are elsewhere than before, by a few of its corners.
+fn bent(a: &Frame, da: &Draw, b: &Frame, db: &Draw) -> bool {
+    if da.geometry != 0 || db.geometry != 0 || da.index_count != db.index_count {
+        return false;
+    }
+    let corner = |f: &Frame, d: &Draw, n: u32| {
+        let i = *f.indices.get((d.first_index + n) as usize)?;
+        ((i as usize + 1) * VERTEX_SIZE <= f.vertices.len()).then(|| three(&f.vertices, i, 0))
+    };
+    (0..BENT_CORNERS).map(|n| n * db.index_count / BENT_CORNERS).any(|n| corner(a, da, n) != corner(b, db, n))
+}
+
+/// The body `db` draws, if it is the one `da` drew with its points elsewhere.
+fn body(a: &Frame, da: &Draw, b: &Frame, db: &Draw) -> Option<Body> {
+    if da.index_count != db.index_count || da.topology != db.topology {
+        return None;
+    }
+    let ((first_a, count, corners_a), (first_b, same, corners_b)) = (points(a, da)?, points(b, db)?);
+    if count != same || !corners_a.eq(corners_b) {
+        return None;
+    }
+    let (mut low, mut high, mut most) = ([f32::MAX; 3], [f32::MIN; 3], 0.0f32);
+    for n in 0..count {
+        let (p, q) = (three(&a.vertices, first_a + n, 0), three(&b.vertices, first_b + n, 0));
+        for c in 0..3 {
+            (low[c], high[c]) = (low[c].min(q[c]), high[c].max(q[c]));
+        }
+        most = most.max(length(std::array::from_fn(|c| q[c] - p[c])));
+    }
+    let size = length(std::array::from_fn(|c| high[c] - low[c]));
+    (most > 0.0 && most <= BODY_MOVES * size).then_some(Body { a: first_a, b: first_b, count })
+}
+
 /// How far two flat draws (menus, counters, pointers) are from one another on the screen, which is 2
 /// wide and high; none where either is not flat.
 fn apart_on_the_screen(a: &Frame, da: &Draw, b: &Frame, db: &Draw) -> Option<f32> {
@@ -847,6 +935,47 @@ fn apart_on_the_screen(a: &Frame, da: &Draw, b: &Frame, db: &Draw) -> Option<f32
     let on_screen = |m: &Rows, p: &[u32; 7], row: usize, scale: usize| m[row][3] * f32::from_bits(p[scale]) + f32::from_bits(p[scale + 1]);
     let along = |row: usize, scale: usize| on_screen(&mb, &pb, row, scale) - on_screen(&ma, &pa, row, scale);
     Some(along(0, 0).hypot(along(1, 2)))
+}
+
+/// The pairs of flat pieces that look alike, by the order they are drawn in: the sides of a menu's buttons.
+/// (Not by what they are like: one button shrinks as the next grows, and for a moment each has the size the
+/// other had, whose sides it was given.) None where it cannot be told which is which: there are more or
+/// fewer of a kind than before, or one is not where the one drawn in its turn was and they did not all
+/// move alike.
+fn alike_pieces(a: &Frame, b: &Frame, in_a: &HashMap<Key, Vec<usize>>, in_b: &HashMap<Key, Vec<usize>>) -> Option<Vec<(usize, usize)>> {
+    let places = |f: &Frame, all: &[usize]| -> Vec<(usize, [f32; 2])> {
+        let place = |i: usize| {
+            let d = draw(f, i)?;
+            let (p, m) = (projection(f, d).filter(|p| p[6] != 0)?, position(f, d)?);
+            Some((i, [(0, 0), (1, 2)].map(|(row, scale): (usize, usize)| m[row][3] * f32::from_bits(p[scale]) + f32::from_bits(p[scale + 1]))))
+        };
+        all.iter().filter_map(|&i| place(i)).collect()
+    };
+    let apart = |p: &[f32; 2], q: &[f32; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
+    let mut pairs = Vec::new();
+    for (kind, bs) in in_b {
+        let as_ = in_a.get(kind).map_or(&[][..], Vec::as_slice);
+        if as_.is_empty() || as_.len().max(bs.len()) < 2 {
+            continue;
+        }
+        let (was, now) = (places(a, as_), places(b, bs));
+        if was.len() != now.len() {
+            return None;
+        }
+        let Some((first, last)) = was.first().zip(now.first()) else { continue };
+        let by = [last.1[0] - first.1[0], last.1[1] - first.1[1]];
+        let alike = was.iter().zip(&now).all(|((_, p), (_, q))| apart(&[p[0] + by[0], p[1] + by[1]], q) < 1e-3);
+        // (Those at one spot, a bright one over a dark one, are told apart by their turn alone.)
+        let near = |((_, p), (_, q)): (&(usize, [f32; 2]), &(usize, [f32; 2]))| {
+            let next = was.iter().map(|(_, other)| apart(p, other)).filter(|&far| far > 1e-3).fold(f32::MAX, f32::min);
+            apart(p, q) <= 0.4 * next
+        };
+        if !alike && !was.iter().zip(&now).all(near) {
+            return None;
+        }
+        pairs.extend(was.iter().zip(&now).map(|((i, _), (j, _))| (*i, *j)));
+    }
+    Some(pairs)
 }
 
 /// A button is three flat pieces drawn one after the other: its middle and its two ends. While it lights
@@ -917,6 +1046,12 @@ impl View {
             .collect();
         // The maps' order is not the same from run to run; the frame's is.
         alone.sort_unstable_by_key(|&(_, j)| j);
+        // What the game bent is someone, not the world (who may stand still before a camera that goes
+        // round them).
+        let stiff: Vec<_> = alone.iter().copied().filter(|&(i, j)| !draw(a, i).zip(draw(b, j)).is_some_and(|(da, db)| bent(a, da, b, db))).collect();
+        if stiff.len() >= CAMERA_MIN_AGREEING {
+            alone = stiff;
+        }
         let step = alone.len().div_ceil(CAMERA_SAMPLES).max(1);
         for &(i, j) in alone.iter().step_by(step) {
             let (Some(da), Some(db)) = (draw(a, i), draw(b, j)) else { continue };
@@ -931,7 +1066,10 @@ impl View {
                 samples.push((motion, pa, pb, places));
             }
         }
-        // Of the movements seen, the one most things share; of those, the one of most draws.
+        // Of the movements seen, the one most things share, and most draws: a character of many draws is
+        // one thing, but so may a whole room be, or two, and what the character carries is three.
+        // (Fragile Dreams: as Seto turned round, the camera was taken to, and new flames were put back
+        // by that, half a screen from their fire.)
         let mut found = Vec::new();
         for (n, s) in samples.iter().enumerate() {
             // Whatever is like one already tried has as many like it.
@@ -943,7 +1081,7 @@ impl View {
             found.push(((things.len(), agreeing.count()), s));
         }
         // (A stable sort: of as many votes, the first.)
-        found.sort_by_key(|(votes, _)| std::cmp::Reverse(*votes));
+        found.sort_by_key(|((things, draws), _)| std::cmp::Reverse((things * things * draws, *things)));
         let &((_, draws), most) = found.first()?;
         // Where little stands still, in space above all, more things may drift side by side than
         // stand still. The sky tells the two apart.
@@ -1066,7 +1204,19 @@ impl Pairing {
         for (i, j) in pairs {
             match_of[j] = Some(i);
         }
-        keep_pieces_together(a, b, &mut match_of);
+        if let Some(alike) = alike_pieces(a, b, &in_a, &in_b) {
+            keep_pieces_together(a, b, &mut match_of);
+            for (i, j) in alike {
+                match_of[j] = Some(i);
+            }
+        } else {
+            // No piece of a menu is moved then, so that none goes without its neighbours.
+            for (j, of) in match_of.iter_mut().enumerate() {
+                if draw(b, j).is_some_and(|d| projection(b, d).is_some_and(|p| p[6] != 0)) {
+                    *of = None;
+                }
+            }
+        }
         let mut pairing = Pairing { draws: vec![DrawJobs::default(); b.commands.len()], camera: view.as_ref().map(|v| v.motion), ..Default::default() };
         let mut jobs: HashMap<Job, Option<u32>> = HashMap::default();
         let mut bones: HashMap<(u32, u32, bool), Bones> = HashMap::default();
@@ -1112,6 +1262,12 @@ impl Pairing {
                         moved.turned &= !(1 << n);
                     }
                     let put = moved.put_rows();
+                    let sure = db.source != 0 || db.index_count >= BODY_CORNERS && [(&in_a, da), (&in_b, db)].iter().all(|(all, d)| all.get(&key(d, true)).is_some_and(|like| like.len() == 1));
+                    if sure && projection(b, db).is_some_and(|p| p[6] == 0)
+                        && let Some(body) = body(a, da, b, db)
+                    {
+                        pairing.bodies.push(body);
+                    }
                     pairing.draws[j] = DrawJobs {
                         matrices: job(Kind::Matrices, ba.matrices, bb.matrices, kept_rows(a, da, b, db) | put, moved.turned),
                         normals: job(Kind::Normals, ba.normals, bb.normals, put, moved.turned),
@@ -1130,6 +1286,10 @@ impl Pairing {
             // On its own: still in the world, so it moves as the camera does, or as its group. Its
             // normals and lights stay together as the later frame has them.
             let motion = goes_with.get(&j).unwrap_or(&motion);
+            // (A flame just lit goes as the one next to it does: a game may draw its flames where the
+            // camera was a picture ago, and as the camera turned, the new ones stood beside the fire.)
+            let beside = in_view(b, db, true).then(|| as_the_one_beside(a, b, j, motion, in_b.get(&key(db, true))?, &match_of)).flatten();
+            let motion = beside.as_ref().unwrap_or(motion);
             if *motion != Motion::STILL && in_view(b, db, true) {
                 // Nothing of the frame before to blend its texture matrices with.
                 let keep_rows = kept_rows(b, db, b, db);
@@ -1141,7 +1301,7 @@ impl Pairing {
                 };
                 // (Those sharing matrices share the camera's movement undone; one that goes with
                 // a movement of its own has its own.)
-                let job = if goes_with.contains_key(&j) { undone() } else { *alone.entry((bb.matrices, keep_rows)).or_insert_with(undone) };
+                let job = if beside.is_some() || goes_with.contains_key(&j) { undone() } else { *alone.entry((bb.matrices, keep_rows)).or_insert_with(undone) };
                 pairing.draws[j].matrices = job;
             }
         }
@@ -1156,7 +1316,10 @@ impl Pairing {
             pairing.cut = true;
             pairing.jobs.clear();
             pairing.draws.fill(DrawJobs::default());
+            pairing.bodies.clear();
         }
+        pairing.bodies.sort_unstable_by_key(|body| body.b);
+        pairing.bodies.dedup_by_key(|body| body.b);
         pairing.turns = pairing.jobs.iter().map(|job| job.turns(a, b, &pairing.undone)).collect();
         pairing.place(b);
         pairing
@@ -1196,6 +1359,31 @@ impl Pairing {
         let mut blocks = Vec::new();
         self.blocks_after(b, 0, &mut blocks);
         self.blocks = blocks;
+    }
+
+    /// How many bodies there are, and points of theirs (for the log).
+    pub fn bodies(&self) -> (usize, u32) {
+        (self.bodies.len(), self.bodies.iter().map(|body| body.count).sum())
+    }
+
+    /// Hands `put` the points of every body a share `t` of the way, each with the byte of the later
+    /// frame's vertices they belong at.
+    pub fn bend(&self, a: &Frame, b: &Frame, t: f32, put: &mut dyn FnMut(usize, &[u8])) {
+        let mut out = Vec::new();
+        for body in &self.bodies {
+            let (from, to) = (body.a as usize * VERTEX_SIZE, body.b as usize * VERTEX_SIZE);
+            let size = body.count as usize * VERTEX_SIZE;
+            out.clear();
+            out.extend_from_slice(&b.vertices[to..to + size]);
+            // (Position, normal, binormal and tangent: the first twelve numbers.)
+            for (vertex, was) in out.chunks_exact_mut(VERTEX_SIZE).zip(a.vertices[from..from + size].chunks_exact(VERTEX_SIZE)) {
+                for at in (0..48).step_by(4) {
+                    let [p, q] = [&was[at..at + 4], &vertex[at..at + 4]].map(|v| f32::from_ne_bytes(v.try_into().unwrap()));
+                    vertex[at..at + 4].copy_from_slice(&(p + (q - p) * t).to_ne_bytes());
+                }
+            }
+            put(to, &out);
+        }
     }
 
     /// How many register words the blended blocks take (see [`Pairing::fill`]).
@@ -1331,6 +1519,12 @@ impl crate::renderer::Blend for Between<'_> {
         if let Some(t) = self.shown {
             self.pairing.fill_for_motion(self.before, self.current, t, shown);
         }
+    }
+
+    fn bend(&self, put: &mut dyn FnMut(usize, &[u8])) -> bool {
+        let Some(t) = self.t.filter(|_| !self.pairing.bodies.is_empty()) else { return false };
+        self.pairing.bend(self.before, self.current, t, put);
+        true
     }
 
     fn layout(&self) -> u32 {
@@ -2067,6 +2261,77 @@ pub(crate) mod tests {
         }
     }
 
+    /// Gives draws `of` of `f` a triangle of points of their own, `reach` wide.
+    fn with_points(f: &mut Frame, of: std::ops::Range<usize>, reach: f32) {
+        for i in of {
+            let (first, corner) = ((f.vertices.len() / VERTEX_SIZE) as u32, f.indices.len() as u32);
+            for p in [[0.0, 0.0, 0.0], [reach, 0.0, 0.0], [0.0, 8.0, 0.0f32]] {
+                let at = f.vertices.len();
+                f.vertices.resize(at + VERTEX_SIZE, 0);
+                p.iter().enumerate().for_each(|(c, v)| f.vertices[at + 4 * c..at + 4 * c + 4].copy_from_slice(&v.to_ne_bytes()));
+            }
+            f.indices.extend([first, first + 1, first + 2]);
+            let Command::Draw(d) = &mut f.commands[i] else { unreachable!() };
+            d.first_index = corner;
+        }
+    }
+
+    #[test]
+    fn neither_a_character_nor_what_it_carries_is_the_camera() {
+        // A room in two pieces of thirty draws each, someone of eighty, and three things they carry. The
+        // camera goes round them; they and their things stay where they are before it, or turn too.
+        let room = (0..60).map(|n| (0x1000 + n, 1, [if n < 30 { 0.0 } else { 9.0 }, -40.0]));
+        let someone = (0..80).map(|n| (0x2000 + n, 1, [0.0, -10.0]));
+        let things: Vec<_> = room.chain(someone).chain((0..5).map(|n| (0x3000 + n, 1, [(n % 3) as f32, -9.0]))).collect();
+        let scene = |around: f32, they: f32, reach: f32| {
+            let (mut f, turned) = (seen(&camera(0.0, 0.0, around), &things), seen(&camera(0.0, 0.0, they), &things));
+            for i in 60..things.len() {
+                let Command::Draw(d) = &f.commands[i] else { unreachable!() };
+                let at = d.blocks.matrices as usize;
+                f.consts[at..at + 12].copy_from_slice(&turned.consts[at..at + 12]);
+            }
+            with_points(&mut f, 0..60, 10.0);
+            with_points(&mut f, 60..140, reach);
+            with_points(&mut f, 140..145, 10.0);
+            f
+        };
+        let went = Motion::between(&camera(0.0, 0.0, 0.0), &camera(0.0, 0.0, 0.1)).unwrap();
+        for they in [0.0, 0.4, -0.4] {
+            let (a, b) = (scene(0.0, 0.0, 10.0), scene(0.1, they, 12.0));
+            let p = Pairing::new(&a, &b, None);
+            assert!(p.camera.is_some_and(|m| m.agrees(&went)), "{they}: {:?}", p.camera);
+            // Half way their points are half way too.
+            let mut reaches = Vec::new();
+            p.bend(&a, &b, 0.5, &mut |_, points| reaches.push(three(points, 1, 0)[0]));
+            assert_eq!(reaches, vec![11.0; 80]);
+        }
+    }
+
+    #[test]
+    fn a_flame_just_lit_stays_with_the_others() {
+        // Flames drawn where the camera was a picture ago: it stood still, and now it turns.
+        let things: Vec<(u32, u64, [f32; 2])> = (0..8).map(|n| (0x100 + n, 1, [n as f32 * 9.0 - 30.0, -40.0 - n as f32])).collect();
+        let (still, turned) = (camera(0.0, 0.0, 0.0), camera(0.0, 0.0, 0.2));
+        let both = |view: &Rows, flames: &[(u32, u64, [f32; 2])]| {
+            let all: Vec<_> = things.iter().chain(flames).copied().collect();
+            let mut f = seen(view, &all);
+            let late = seen(&still, &all);
+            for i in things.len()..all.len() {
+                let Command::Draw(d) = &f.commands[i] else { unreachable!() };
+                let at = d.blocks.matrices as usize;
+                f.consts[at..at + 12].copy_from_slice(&late.consts[at..at + 12]);
+            }
+            f
+        };
+        let a = both(&still, &[(0, 7, [0.0, -20.0]), (0, 7, [1.0, -20.0])]);
+        let b = both(&turned, &[(0, 7, [0.0, -20.0]), (0, 7, [1.0, -20.0]), (0, 7, [0.5, -20.5])]);
+        let p = Pairing::new(&a, &b, None);
+        assert!(p.camera.is_some());
+        let places = places_at(&p, &a, &b, 0.5);
+        let new = places.last().unwrap();
+        assert!((new[0] - 0.5).abs() < 0.3, "the new flame is beside the fire: {new:?}");
+    }
+
     #[test]
     fn a_thing_just_born_moves_with_the_camera() {
         let (va, vb) = (camera(0.0, 0.0, 0.0), camera(120.0, 0.0, 0.0));
@@ -2146,6 +2411,42 @@ pub(crate) mod tests {
         let matched = |a: &Frame, b: &Frame| Pairing::new(a, b, None).matched;
         assert_eq!(matched(&half(1, 0.99), &half(2, 0.99)), 1, "in the same half");
         assert_eq!(matched(&half(1, 0.99), &half(2, -0.99)), 0, "in the other half");
+    }
+
+    #[test]
+    fn sides_of_buttons_that_cannot_be_told_apart_stay_where_they_are() {
+        // Two sides of a button each, 40 apart; the lit one has two more, and is another one now.
+        let sides = |all: &[f32]| {
+            let mut f = frame(&all.iter().map(|&x| (0, x)).collect::<Vec<_>>());
+            for i in 0..all.len() {
+                let Command::Draw(d) = &f.commands[i] else { unreachable!() };
+                let regs = d.blocks.xf_regs as usize;
+                f.consts[regs + PROJECTION_TYPE] = 1;
+                f.consts[regs + PROJECTION.start] = (2.0f32 / 640.0).to_bits();
+            }
+            f
+        };
+        let starts = |a: &[f32], b: &[f32]| {
+            let (a, b) = (sides(a), sides(b));
+            blended_x(&Pairing::new(&a, &b, None), &a, &b, 0.0).iter().map(|p| p.0).collect::<Vec<f32>>()
+        };
+        assert_eq!(starts(&[0.0, 1.0, 40.0], &[0.0, 40.0, 42.0]), [0.0, 40.0, 42.0], "in another order");
+        assert_eq!(starts(&[0.0, 40.0], &[0.0, 38.0, 41.0]), [0.0, 38.0, 41.0], "one more");
+        assert_eq!(starts(&[0.0, 40.0], &[2.0, 38.0]), [0.0, 40.0], "each where its own was");
+        // One shrinks and the next grows: each has the size the other had.
+        let sized = |sizes: [f32; 2]| {
+            let mut f = sides(&[0.0, 40.0]);
+            for (i, size) in sizes.into_iter().enumerate() {
+                let Command::Draw(d) = &f.commands[i] else { unreachable!() };
+                let (d, at) = (d.clone(), d.blocks.matrices as usize);
+                let row = position_row(&f, &d);
+                f.consts[at + 4 * row] = size.to_bits();
+            }
+            f
+        };
+        let (a, b) = (sized([219.0, 211.0]), sized([211.0, 219.0]));
+        let went: Vec<f32> = blended_x(&Pairing::new(&a, &b, None), &a, &b, 0.0).iter().map(|p| p.0).collect();
+        assert_eq!(went, [0.0, 40.0], "not with the other button");
     }
 
     #[test]

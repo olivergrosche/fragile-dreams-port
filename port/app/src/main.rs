@@ -234,8 +234,16 @@ fn play() -> AnyResult<()> {
         // `FD_DRAWS=1500`: was in diesem und den nächsten acht Bildern gezeichnet wird.
         if let Some(first) = std::env::var("FD_DRAWS").ok().and_then(|n| n.parse::<u64>().ok()).filter(|n| (*n..n + 9).contains(&frame.picture)) {
             eprintln!("[bild {}] {} Zeichnungen, {} neue Texturen, seit Anfang {}", frame.picture, draws, frame.uploads.len(), frame.picture - first);
-            for command in frame.commands.iter().filter(|c| !matches!(c, wii_hw::gx::Command::Draw(_))) {
-                eprintln!("    {command:?}");
+            // (Zeichnungen zusammengefasst; einzeln nur, was eine Bildkopie liest.)
+            let mut run = 0;
+            for command in &frame.commands {
+                match command {
+                    wii_hw::gx::Command::Draw(d) => match d.textures.iter().find(|t| t.id >> 63 != 0) {
+                        Some(copy) => eprintln!("    {run} davor, dann liest {} Ecken Kopie …{}, blend {:#x}", d.index_count, copy.id & 0xffff, d.state.blend),
+                        None => run += 1,
+                    },
+                    other => eprintln!("    nach {run}: {other:?}"),
+                }
             }
             for t in &frame.uploads {
                 eprintln!("    neue Textur {} {}x{}", t.id, t.width, t.height);
@@ -331,9 +339,9 @@ fn window(o: &Options) -> wii_render::Options {
             frame_cap: o.comfort.settings().graphics.framerate_cap,
             frame_cap_custom: o.comfort.settings().graphics.framerate_custom,
             dump: std::env::var("FD_BILDER").ok().and_then(|what| {
-                // `FD_BILDER=ordner,900,960`: jedes gezeigte Bild dieser Nummern als PNG (mit WII_DUMP_SHOWN).
+                // `FD_BILDER=ordner,900,960`: jedes gezeigte Bild dieser Nummern als PNG (mit WII_DUMP_SHOWN). Mit `,0.5`: jedes Spielbild halb dazwischen und im Original.
                 let mut parts = what.split(',');
-                Some(wii_render::Dump { dir: parts.next()?.into(), every: 1, from: parts.next()?.parse().ok()?, to: parts.next()?.parse().ok(), blend: None, steps: Vec::new() })
+                Some(wii_render::Dump { dir: parts.next()?.into(), every: 1, from: parts.next()?.parse().ok()?, to: parts.next()?.parse().ok(), blend: parts.next().and_then(|t| t.parse().ok()), steps: if what.matches(',').count() > 2 { vec![1.0] } else { Vec::new() } })
             }),
             cache_dir: Some(o.data.join("cache")),
             ..wii_render::example_settings()

@@ -2091,7 +2091,8 @@ impl App {
             _ => 1.0,
         };
         if pace_log() {
-            eprintln!("[pace-log] frame {} t {t:.3} now {:.1} at {:.1}", current.number, pace.arrived.elapsed().as_secs_f64() * 1000.0, at.saturating_duration_since(pace.arrived).as_secs_f64() * 1000.0);
+            let (bodies, points) = pace.pairing.as_ref().map_or((0, 0), Pairing::bodies);
+            eprintln!("[pace-log] frame {} t {t:.3} now {:.1} at {:.1} bodies {bodies} points {points}", current.number, pace.arrived.elapsed().as_secs_f64() * 1000.0, at.saturating_duration_since(pace.arrived).as_secs_f64() * 1000.0);
         }
         // A fixed share draws the frame once.
         pace.settled = pace.fixed.is_some();

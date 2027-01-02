@@ -115,7 +115,7 @@ The game makes 30 pictures a second. With "Smoother motion" in the port's menu, 
 how the camera and the figures move, for as many as your screen shows on Windows and for 60 on Android. The game itself goes on at its own
 speed. Controls may answer a little later with it. It does nothing at double game speed.
 
-It is new. Tried: walking, turning the camera, menus and the opening film. Not tried: fights and the later films. On our tablet it
+It is new. Tried: walking, turning the camera, menus, a campfire, a jellyfish and the opening film. Not tried: bosses and the later films. On our tablet it
 dips below 60 in large places.
 
 ### Translations by fans

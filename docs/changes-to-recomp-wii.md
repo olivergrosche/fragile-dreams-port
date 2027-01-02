@@ -21,7 +21,8 @@ The folder `recomp-wii` is [adriadam10/recomp-wii](https://github.com/adriadam10
 - `render`: pictures between the game's frames for a game of 30 frames a second: they are given up only when the game has to wait for the
   drawing, each is an even step after the last, none go between the frames of a film that is as fast as the screen, and flat things are
   not taken for others far off on the screen, the pieces of a button stay together, and a frame that
-  copies what the one before left is drawn only once
+  copies what the one before left is drawn only once. Figures the game bends itself go point by point,
+  the camera is told from a character turning round, and a flame just lit goes as the one next to it
 - `input`: how far a gamepad or the device itself was turned, for a game's own camera; a real Wii Remote's HOME button opens the menu at once
 - `hw`: says what a Riivolution package would change before it is turned on
 - Left out: nothing but `.git` and `target`; `CLAUDE.md`, a link to `AGENTS.md` there, is a copy here
