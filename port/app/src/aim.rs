@@ -38,6 +38,11 @@ fn distance() -> f32 {
     CAMERA_DISTANCE.load(Relaxed) as f32 / 100.0
 }
 
+/// Zielen durch Bewegen: 0 aus, 1 nur im Blick aus den Augen, 2 immer.
+pub static GYRO: AtomicU32 = AtomicU32::new(0);
+/// In Prozent: Bei 100 dreht sich die Kamera so weit wie der Controller.
+pub static GYRO_SPEED: AtomicU32 = AtomicU32::new(100);
+
 /// Der Stick des Nunchuks für das Spiel: Erst ab 99 % rennt Seto, und so weit kommen ausgeleierte und manche neue Sticks nicht mehr.
 pub fn full_push([x, y]: [f32; 2]) -> [f32; 2] {
     const ENOUGH: f32 = 0.8;
@@ -145,6 +150,28 @@ impl Aim {
         (wanted - self.at[axis]) * 1.2 + push * strong * speed * dt
     }
 
+    /// Der Controller (oder das Tablet) wurde gedreht, `by` nach rechts und unten in halben Bildern. Wie im Shooter dreht das die Kamera, sonst
+    /// zeigt er wie die Fernbedienung selbst, und am Rand dreht das Spiel. Zurück kommt, wie weit sich die Kamera dreht.
+    fn gyro(&mut self, view: View, by: [f32; 2], shooter: bool, pad: bool) -> [f32; 2] {
+        if view == View::Menu {
+            self.at = [0, 1].map(|axis| (self.at[axis] + by[axis]).clamp(-0.98, 0.98));
+            return [0.0; 2];
+        }
+        if shooter {
+            let half = wii_input::TURN_ACROSS / 2.0;
+            // `by` ist ein Weg im breiten Bild, also hoch und runter 16/9 des Winkels. Zur Seite muss man sich ganz umdrehen können:
+            // mit dem Controller bei einer Drittel-Drehung der Hände. Das Tablet trägt das Bild selbst, da wäre das zu schnell.
+            let across = if pad { 3.0 } else { 16.0 / 9.0 };
+            return self.look([by[0] * half * across, -by[1] * half], 0.0);
+        }
+        self.at = [0, 1].map(|axis| {
+            let edge = HIGHEST.max(self.at[axis].abs());
+            (self.at[axis] + by[axis]).clamp(-edge, edge)
+        });
+        self.turned = false;
+        [0.0; 2]
+    }
+
     /// Der Blick kam um so viel nicht weiter nach oben, wie er sollte: Dann geht der Zeiger weiter.
     fn stopped(&mut self, up: f32) {
         self.at[1] = (self.at[1] - up * 1.2).clamp(-HIGHEST, HIGHEST);
@@ -209,6 +236,11 @@ impl Aim {
         self.view = view;
     }
 
+    /// Linker Stick gedrückt: Der Zeiger steht wieder in der Mitte, so wie man den Controller jetzt hält.
+    fn home(&mut self) {
+        (self.at, self.turned, self.beyond, self.stays) = ([0.0; 2], false, false, 0.0);
+    }
+
     fn drift(&mut self, to: [f32; 2], dt: f32) {
         let part = 1.0 - (-8.0 * dt).exp();
         for (at, to) in self.at.iter_mut().zip(to) {
@@ -230,6 +262,8 @@ struct State {
     aim: Aim,
     /// Wann das Spiel zuletzt welche Kamera bewegt hat.
     seen: Option<(View, Instant)>,
+    /// Der linke Stick ist gedrückt.
+    clicked: bool,
     /// Wie weit sie sich beim nächsten Mal drehen soll, nach rechts und oben.
     turn: [f32; 2],
     /// Wo die Maus zuletzt über dem Bild war.
@@ -268,7 +302,7 @@ impl State {
         self.seen.filter(|(_, at)| at.elapsed() < STILL).map_or(View::Menu, |(view, _)| view)
     }
 }
-static STATE: Mutex<State> = Mutex::new(State { aim: Aim { at: [0.0; 2], view: View::Menu, stays: 0.0, away: 0.0, turned: false, beyond: false, played: View::Menu }, seen: None, turn: [0.0; 2], mouse: None, hidden: None, last: None, walks: false, aimed: None, struck: None, away: 0.0, shoulder: 0.0, tilt: 0.0, reach: 0.0, lights: None, shine: None, z: false, centre: Centre::No, pointed: [0.0; 2], held: false, pushed: [0.0; 2] });
+static STATE: Mutex<State> = Mutex::new(State { aim: Aim { at: [0.0; 2], view: View::Menu, stays: 0.0, away: 0.0, turned: false, beyond: false, played: View::Menu }, seen: None, clicked: false, turn: [0.0; 2], mouse: None, hidden: None, last: None, walks: false, aimed: None, struck: None, away: 0.0, shoulder: 0.0, tilt: 0.0, reach: 0.0, lights: None, shine: None, z: false, centre: Centre::No, pointed: [0.0; 2], held: false, pushed: [0.0; 2] });
 
 /// Die Kamera ruht so lange, bevor es ein Menü ist.
 const STILL: Duration = Duration::from_millis(250);
@@ -338,6 +372,7 @@ fn point(by_mouse: Option<[f32; 2]>) -> Option<[f32; 2]> {
         state.mouse = None;
         state.held = false;
         let_the_mouse_go();
+        wii_input::take_turn();
         if view != View::Menu && by_mouse.is_some_and(|at| at[0].abs() > EDGE) {
             state.aimed = state.last;
         }
@@ -356,9 +391,20 @@ fn point(by_mouse: Option<[f32; 2]>) -> Option<[f32; 2]> {
         eprintln!("[steuerung] {view:?}");
     }
     wii_input::set_menu_pick(view == View::Menu);
-    touch::set_stands(view == View::Eyes);
+    // (Mit „Freies Laufen“ geht er auch in diesem Blick, also läuft man dort mit der linken Hälfte.)
+    touch::set_stands(view == View::Eyes && !FREE_WALK.load(Relaxed));
     let speed = CAMERA_SPEED.load(Relaxed) as f32 / 100.0;
     let up = if CAMERA_INVERT.load(Relaxed) { -1.0 } else { 1.0 };
+    let (by, moved) = wii_input::take_turn();
+    let feels = match GYRO.load(Relaxed) {
+        0 => false,
+        1 => view == View::Eyes,
+        // In Menüs nur mit dem Controller (am Tablet tippt man), und wer mit dem Steuerkreuz wählt, dem verschiebt ein Wackeln nichts.
+        _ => view != View::Menu || pad.is_some() && (state.hidden.is_none() || moved),
+    } && (pad.is_some() || fingers);
+    let clicked = pad.as_ref().is_some_and(|pad| pad.button(wii_settings::PadButton::LeftThumb));
+    let home = clicked && !std::mem::replace(&mut state.clicked, clicked) && GYRO.load(Relaxed) != 0;
+    state.clicked = clicked;
     let by_look = pad.is_none() && !fingers && view != View::Menu && SHOOTER.load(Relaxed);
     if !by_look {
         state.held = false;
@@ -409,6 +455,17 @@ fn point(by_mouse: Option<[f32; 2]>) -> Option<[f32; 2]> {
         return state.mouse;
     };
     state.turn = [state.turn[0] + turn[0], state.turn[1] + turn[1]];
+    if feels {
+        let fast = GYRO_SPEED.load(Relaxed) as f32 / 100.0;
+        let turn = state.aim.gyro(view, by.map(|v| v * fast), SHOOTER.load(Relaxed), pad.is_some());
+        state.turn = [state.turn[0] + turn[0], state.turn[1] + turn[1]];
+        if moved {
+            state.aimed = Some(now);
+        }
+    }
+    if home {
+        state.aim.home();
+    }
     Some(state.aim.at)
 }
 
@@ -1084,6 +1141,25 @@ mod tests {
         let side = lit(std::f32::consts::FRAC_PI_2, &mut away);
         assert!(side[0] > 1.0 && (side[2] - he[2]).abs() < 0.1, "zur Seite: {side:?}");
         assert_eq!(steady(point, he, std::f32::consts::PI, camera, f32::MAX, &mut away).0, point, "Wer schlägt, steht gleich richtig");
+    }
+
+    #[test]
+    fn turning_the_controller_turns_the_camera_or_points() {
+        let mut aim = Aim::default();
+        // Zwei halbe Bilder sind 35 Grad, zur Seite mit dem Controller das Dreifache.
+        let [right, up] = aim.gyro(View::Behind, [2.0, -2.0], true, true);
+        assert!((right.to_degrees() - 105.0).abs() < 0.1 && (up.to_degrees() - 35.0).abs() < 0.1);
+        assert_eq!(aim.at, [0.0; 2]);
+        assert_eq!(aim.gyro(View::Behind, [0.3, 0.2], false, true), [0.0; 2]);
+        assert_eq!(aim.at, [0.3, 0.2]);
+        aim.gyro(View::Eyes, [5.0, 5.0], false, true);
+        assert_eq!(aim.at, [HIGHEST; 2]);
+        aim.home();
+        assert_eq!(aim.at, [0.0; 2]);
+        // In Menüs zeigt er, auch wenn sonst die Kamera folgt, und bleibt im Bild.
+        assert_eq!((aim.gyro(View::Menu, [0.5, -0.25], true, true), aim.at), ([0.0; 2], [0.5, -0.25]));
+        aim.gyro(View::Menu, [3.0, 3.0], true, true);
+        assert_eq!(aim.at, [0.98; 2]);
     }
 
     #[test]

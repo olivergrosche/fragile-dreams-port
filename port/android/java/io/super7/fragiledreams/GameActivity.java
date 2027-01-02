@@ -1,6 +1,8 @@
 package io.super7.fragiledreams;
 
+import android.content.Intent;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -27,6 +29,46 @@ public class GameActivity extends SDLActivity {
         }
     }
 
+    private static final int TRANSLATION = 0x8001, PICK = 71;
+
+    /** Das gewählte Archiv einer Übersetzung (mods.rs); das Spielmenü sagt, was daraus wurde. */
+    private static native void translation(String path);
+
+    /** Das Spielmenü fragt nach einer Übersetzung. */
+    @Override
+    protected boolean onUnhandledMessage(int command, Object value) {
+        if (command != TRANSLATION) return super.onUnhandledMessage(command, value);
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download")), PICK);
+        } catch (android.content.ActivityNotFoundException e) {
+            android.util.Log.w("FragileDreams", "Dateiauswahl", e);
+        }
+        return true;
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        if (request != PICK) {
+            super.onActivityResult(request, result, data);
+            return;
+        }
+        if (result != RESULT_OK || data == null || data.getData() == null) return;
+        android.net.Uri from = data.getData();
+        File copy = new File(getCacheDir(), "translation");
+        new Thread(() -> {
+            try (java.io.InputStream in = getContentResolver().openInputStream(from); java.io.FileOutputStream out = new java.io.FileOutputStream(copy)) {
+                // (Ein ganzes Abbild ist keine Übersetzung.)
+                byte[] part = new byte[1 << 16];
+                long all = 0;
+                for (int n; (n = in.read(part)) > 0 && all < 1L << 30; all += n) out.write(part, 0, n);
+            } catch (java.io.IOException | RuntimeException e) {
+                android.util.Log.w("FragileDreams", "Übersetzung", e);
+            }
+            translation(copy.getAbsolutePath());
+        }).start();
+    }
+
     static boolean german() {
         return java.util.Locale.getDefault().getLanguage().equals("de");
     }
@@ -43,7 +85,7 @@ public class GameActivity extends SDLActivity {
         List<String> args = new ArrayList<>(Arrays.asList(
             "--android-home", home.getAbsolutePath(),
             "--android-env", "FD_CODE_FOLDER=" + new File(getFilesDir(), "code"),
-            "--android-env", "FD_LANG=" + (german() ? "de" : "en"),
+            "--android-env", "FD_LANG=" + java.util.Locale.getDefault().getLanguage(),
             "--data", home.getAbsolutePath(),
             "--disc", new File(home, "game").getAbsolutePath()));
         args.addAll(driver(home, libs));

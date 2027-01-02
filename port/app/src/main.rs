@@ -10,6 +10,7 @@ mod code;
 mod hooks;
 mod keys;
 mod menu;
+mod mods;
 mod options;
 mod qol;
 mod remote;
@@ -127,6 +128,7 @@ fn options() -> AnyResult<Options> {
     }
     o.comfort = options::Options::read(&o.data);
     o.comfort.always_touch = o.touch;
+    words::choose(o.comfort.language);
     Ok(o)
 }
 
@@ -156,6 +158,7 @@ fn play() -> AnyResult<()> {
         setup::only_one(&data)?;
         setup::keep_log(&data);
     }
+    mods::look(&data, &disc);
     // `FD_START`: das Startfenster auch in einem Testlauf.
     #[cfg(windows)]
     if std::env::var_os("FD_CODE").is_none() {
@@ -172,7 +175,16 @@ fn play() -> AnyResult<()> {
     if let Some(level) = std::env::var("FD_LOG").ok().and_then(|n| n.parse().ok()) {
         wii_hw::diag::VERBOSITY.store(level, Ordering::Relaxed);
     }
-    let dol = wii_dol::Dol::parse(std::fs::read(disc.join("sys/main.dol"))?)?;
+    let mut dol = wii_dol::Dol::parse(std::fs::read(disc.join("sys/main.dol"))?)?;
+    let translation = mods::chosen(&o.comfort.translation);
+    let language = if translation.is_some() { words::TRANSLATION } else { o.comfort.language };
+    words::choose(language);
+    if let Some(folder) = translation {
+        if let Some(theirs) = mods::program(&folder, &dol) {
+            dol = theirs;
+        }
+        wii_hw::mods::set(vec![folder]);
+    }
     let (boot_bin, bi2_bin, fst_bin, ios) = boot::read_boot_files(&disc)?;
     eprintln!("[spiel] {} IOS {ios:?}", String::from_utf8_lossy(&boot_bin[..6]));
     wii_hw::crash::install(wii_hw::crash::Config { dir: data.join("crashes"), version: env!("CARGO_PKG_VERSION").into(), settings: String::new() }, None);
@@ -188,13 +200,14 @@ fn play() -> AnyResult<()> {
     }
     let ios_version = ios.ok_or("tmd.bin names no IOS")?;
     boot::setup(mem, &boot::BootImage { boot_bin: &boot_bin, bi2_bin: &bi2_bin, fst_bin: &fst_bin, ios_version });
+    wii_hw::mods::write_memory(mem, wii_hw::mods::memory());
     code::load(&data.join("code"))?;
     let _ = wii_hw::EXIT.set(wii_render::exit);
     aim::LEAVE_THE_MOUSE.store(o.hidden, std::sync::atomic::Ordering::Relaxed);
     wii_render::pause::set_pause_menu(Box::new(menu::Menu::new(data.clone(), o.comfort.clone(), o.mute, o.hidden)));
     let (display, mut sink) = wii_render::create(window(&o))?;
-    // Die Sprache der Konsole wählt die Texte: 1 Englisch, 2 Deutsch.
-    let paths = Paths { disc, nand: data.join("nand"), save_backups: None, language: Some(if words::t("de", "en") == "de" { 2 } else { 1 }), surround: Surround::Off };
+    // Die Sprache der Konsole wählt die Texte.
+    let paths = Paths { disc, nand: data.join("nand"), save_backups: None, language: Some(words::console(language)), surround: Surround::Off };
     #[cfg(target_os = "android")]
     if std::env::var_os("FD_KERNE").is_none_or(|v| v != "0") {
         let _ = wii_hw::GRAPHICS_THREAD.set(android::on_the_fastest_cores);
@@ -230,6 +243,8 @@ fn play() -> AnyResult<()> {
         }
         sink(frame);
     }));
+    #[cfg(target_os = "android")]
+    android::feel_the_tablet();
     wii_hw::set_field_gate(wii_render::frames_full);
     std::thread::Builder::new().name("guest main".into()).stack_size(MAIN_THREAD_STACK).spawn(move || {
         #[cfg(target_os = "android")]
@@ -303,6 +318,7 @@ impl wii_render::MenuHost for Host {
 
 fn window(o: &Options) -> wii_render::Options {
     use wii_settings::{Vsync, WindowMode};
+    let between = o.comfort.smooth;
     wii_render::Options {
         title: TITLE.into(),
         settings: wii_render::Settings {
@@ -310,8 +326,15 @@ fn window(o: &Options) -> wii_render::Options {
             lines: Some(o.lines.unwrap_or(o.comfort.lines)),
             msaa: 1,
             anisotropy: 8,
-            vsync: if o.hidden { Vsync::Off } else { Vsync::On },
-            interpolate: false,
+            vsync: if o.hidden && !between { Vsync::Off } else { Vsync::On },
+            interpolate: between,
+            frame_cap: o.comfort.settings().graphics.framerate_cap,
+            frame_cap_custom: o.comfort.settings().graphics.framerate_custom,
+            dump: std::env::var("FD_BILDER").ok().and_then(|what| {
+                // `FD_BILDER=ordner,900,960`: jedes gezeigte Bild dieser Nummern als PNG (mit WII_DUMP_SHOWN).
+                let mut parts = what.split(',');
+                Some(wii_render::Dump { dir: parts.next()?.into(), every: 1, from: parts.next()?.parse().ok()?, to: parts.next()?.parse().ok(), blend: None, steps: Vec::new() })
+            }),
             cache_dir: Some(o.data.join("cache")),
             ..wii_render::example_settings()
         },

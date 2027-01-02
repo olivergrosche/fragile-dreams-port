@@ -119,6 +119,10 @@ const ORDER_SLACK: f32 = 1.0;
 /// At most so many like pieces of a menu or a counter are paired in the order they are drawn in.
 const FEW_PIECES: usize = 8;
 
+/// A flat thing whose texture changed is the one before only if it is at most this far from it on
+/// the screen (which is 2 wide and high).
+const FLAT_NEAR: f32 = 0.08;
+
 /// Other movements kept beside the camera's, those most of the scene's things share.
 const OTHER_MOTIONS: usize = 4;
 
@@ -832,6 +836,21 @@ fn projection(frame: &Frame, d: &Draw) -> Option<[u32; 7]> {
     Some(std::array::from_fn(|i| regs[PROJECTION.start + i]))
 }
 
+/// Two flat draws (menus, counters, pointers) are further from one another than [`FLAT_NEAR`].
+fn apart_on_the_screen(a: &Frame, da: &Draw, b: &Frame, db: &Draw) -> bool {
+    let (Some(pa), Some(pb)) = (projection(a, da), projection(b, db)) else { return false };
+    if pa[6] == 0 || pb[6] == 0 {
+        return false;
+    }
+    let (Some(ma), Some(mb)) = (position(a, da), position(b, db)) else { return false };
+    // (Across and up the screen, which are 2 wide: a flat projection's scales, and where it puts the
+    // middle. Another Code: R draws its picture in two halves, every flat piece in both, with the same
+    // matrix and the middle moved: a new ring in one half was taken for the old one in the other.)
+    let on_screen = |m: &Rows, p: &[u32; 7], row: usize, scale: usize| m[row][3] * f32::from_bits(p[scale]) + f32::from_bits(p[scale + 1]);
+    let along = |row: usize, scale: usize| on_screen(&mb, &pb, row, scale) - on_screen(&ma, &pa, row, scale);
+    !(along(0, 0).hypot(along(1, 2)) <= FLAT_NEAR)
+}
+
 /// The camera most of the scene is drawn with: how it moved between two frames, and its
 /// projection in each, by which the draws it applies to are known (menus and models shown in
 /// them have cameras of their own).
@@ -999,7 +1018,15 @@ impl Pairing {
         let settled = |f: &Frame, i: usize, others: &HashMap<Key, Vec<usize>>| draw(f, i).is_some_and(|d| others.contains_key(&key(d, true)));
         let left_a = draws_of(a, false, &|i| used_a[i] || settled(a, i, &in_b));
         let left_b = draws_of(b, false, &|j| used_b[j] || settled(b, j, &in_a));
+        let sure = pairs.len();
         pair_all(&left_a, &left_b, &mut pairs);
+        // (A piece of a menu with another picture on it, somewhere else on the screen, is another
+        // piece: the ring of a click came sliding in from halfway across.)
+        let mut n = 0;
+        pairs.retain(|&(i, j)| {
+            n += 1;
+            n <= sure || !draw(a, i).zip(draw(b, j)).is_some_and(|(da, db)| apart_on_the_screen(a, da, b, db))
+        });
 
         let mut match_of: Vec<Option<usize>> = vec![None; b.commands.len()];
         for (i, j) in pairs {
@@ -2051,6 +2078,39 @@ pub(crate) mod tests {
         let (a, b) = (plates(270.0), plates(235.0));
         let starts: Vec<f32> = blended_x(&Pairing::new(&a, &b, None), &a, &b, 0.0).iter().map(|p| p.0).collect();
         assert_eq!(starts, [270.0, 265.0]);
+    }
+
+    #[test]
+    fn another_picture_elsewhere_on_the_screen_is_another_piece() {
+        // A flat piece 640 wide; the next frame has one with another texture, `by` further.
+        let piece = |x: f32, texture: u64| {
+            let mut f = frame(&[(0, x)]);
+            let Command::Draw(d) = &mut f.commands[0] else { unreachable!() };
+            d.textures[0].id = texture;
+            let regs = d.blocks.xf_regs as usize;
+            f.consts[regs + PROJECTION_TYPE] = 1;
+            f.consts[regs + PROJECTION.start] = (2.0f32 / 640.0).to_bits();
+            f.consts[regs + PROJECTION.start + 2] = (2.0f32 / 480.0).to_bits();
+            f
+        };
+        let start = |by: f32, texture: u64| {
+            let (a, b) = (piece(100.0, 1), piece(100.0 + by, texture));
+            blended_x(&Pairing::new(&a, &b, None), &a, &b, 0.0)[0].0
+        };
+        assert_eq!(start(40.0, 2), 140.0, "a new one, where it is");
+        assert_eq!(start(10.0, 2), 100.0, "an animated one, on its way");
+        assert_eq!(start(40.0, 1), 100.0, "the same one, on its way");
+        // The same place, but in the other half of the picture: its middle is moved.
+        let half = |texture: u64, middle: f32| {
+            let mut f = piece(100.0, texture);
+            let Command::Draw(d) = &f.commands[0] else { unreachable!() };
+            let regs = d.blocks.xf_regs as usize;
+            f.consts[regs + PROJECTION.start + 3] = middle.to_bits();
+            f
+        };
+        let matched = |a: &Frame, b: &Frame| Pairing::new(a, b, None).matched;
+        assert_eq!(matched(&half(1, 0.99), &half(2, 0.99)), 1, "in the same half");
+        assert_eq!(matched(&half(1, 0.99), &half(2, -0.99)), 0, "in the other half");
     }
 
     #[test]

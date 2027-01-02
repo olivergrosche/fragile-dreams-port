@@ -742,6 +742,9 @@ struct Host {
     /// The first player's gamepads' sensors and touchpad as last read (those of the first
     /// that has any), and what they have shown.
     motion: Option<Motion>,
+    device_motion: Option<Motion>,
+    /// What [`take_turn`] has not taken yet.
+    turn: ([f32; 2], bool),
     feel: Feel,
     /// What the pointer follows while the setting is automatic, and where the cursor was when
     /// it was last looked at.
@@ -811,6 +814,8 @@ impl Host {
             scripted_stick: [0.0, 0.0],
             stick_pointer: [0.0, 0.0],
             motion: None,
+            device_motion: None,
+            turn: Default::default(),
             feel: Feel::default(),
             pointing: Pointing::Mouse,
             cursor_seen: None,
@@ -1166,7 +1171,10 @@ impl Host {
             self.desk.cursor = None;
         }
         let pad = self.read_pad(true);
-        let felt = self.feel.read(self.motion.as_ref(), dt);
+        // (A gamepad's own, else the device's the game is played on.)
+        let motion = self.motion.or(self.device_motion);
+        let felt = self.feel.read(motion.as_ref(), dt);
+        self.turn = ([self.turn.0[0] + felt.turn[0], self.turn.0[1] + felt.turn[1]], self.turn.1 || felt.turned);
         // The remote's sounds come from the grips of the gamepad in the player's hands, where they
         // can play them; and the thumb drawn across its trackpad, or the pointer gliding on after
         // it, ticks under the thumb, where there are haptics (a Steam Controller has both).
@@ -1434,8 +1442,8 @@ impl Host {
             });
         }
         // A real Wii Remote works the menus as it does the console's: its + Control Pad (and
-        // the Nunchuk's stick), A and B. Its Home button, held as both sticks are, opens the
-        // settings menu. (The menus are polled before the game first reads its controller:
+        // the Nunchuk's stick), A and B. Its Home button opens and closes the settings menu at
+        // once: it is pressed for nothing else here. (The menus are polled before the game first reads its controller:
         // the remotes are looked for from here on too.)
         #[cfg(not(test))]
         let _ = self.remotes();
@@ -1448,8 +1456,8 @@ impl Host {
                 right: held(button::RIGHT),
                 accept: held(button::A),
                 back: held(button::B),
-                both_sticks: held(button::HOME),
-                menu: false,
+                both_sticks: false,
+                menu: held(button::HOME),
             });
         }
         nav
@@ -2156,6 +2164,21 @@ pub fn real_battery(player: usize) -> Option<(u8, bool)> {
 /// The remote and Nunchuk as the player is holding them now.
 pub fn sample() -> Remote {
     with_host(Host::sample)
+}
+
+/// How far the gamepad (or the device, see [`device_motion`]) was turned since this was last asked, for a game's own camera: in
+/// pointer units, x right and y down, of which two are [`TURN_ACROSS`]; and whether it was turned on purpose.
+pub fn take_turn() -> ([f32; 2], bool) {
+    with_host(|h| std::mem::take(&mut h.turn))
+}
+
+/// The turn, in radians, that is two of [`take_turn`]'s units.
+pub const TURN_ACROSS: f32 = motion::ACROSS;
+
+/// What the sensors of the device itself feel (a tablet's), along the axes a gamepad's have: x to the right, y up, z towards the
+/// player. It counts while no gamepad with sensors is played on.
+pub fn device_motion(motion: Option<motion::Motion>) {
+    with_host(|h| h.device_motion = motion);
 }
 
 /// The second player's remote as it is held now (it has no Nunchuk), or `None` while there is
@@ -3383,7 +3406,7 @@ mod tests {
         h.settings.wii_remote = true;
         h.test_remotes[0] = Some(real_remote(button::HOME | button::UP | button::B, None, 0.0));
         let nav = h.nav();
-        assert!(nav.both_sticks && nav.up && nav.back && !nav.accept && !nav.down);
+        assert!(nav.menu && !nav.both_sticks && nav.up && nav.back && !nav.accept && !nav.down);
         // With a menu open the game hears nothing of it, its movement included.
         h.menu_open = true;
         assert_eq!(h.sample(), Remote::default());

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use wii_runtime::{Cpu, GuestFn, Mem};
 
-pub const HOOKS: [(&str, GuestFn); 2] = [("change_map", hle_change_map), ("load_slot", hle_load_slot)];
+pub const HOOKS: [(&str, GuestFn); 3] = [("load_options", hle_load_options), ("change_map", hle_change_map), ("load_slot", hle_load_slot)];
 
 /// Die Spieldaten, wie sie auch in der Speicherdatei stehen: zuerst die Karte.
 const GAME: u32 = 0x8031_7940;
@@ -297,6 +297,17 @@ fn with_place<T>(mem: Mem, entrance: u32, write: impl FnOnce() -> T) -> T {
         mem.w32(at, value);
     }
     done
+}
+
+/// Mit den Spielständen lädt das Spiel auch die Sprache, in der sie entstanden, und gleich danach seine Texte. Eine im Menü gewählte geht vor.
+extern "C" fn hle_load_options(c: &mut Cpu) {
+    let at = c.r[4] + 0x10;
+    let Some(language) = crate::words::wanted() else { return original(0x8005_A4F8, c) };
+    // (Die Texte lädt es noch in diesem Aufruf; die gelesene Datei bleibt danach, wie sie war.)
+    let kept = c.mem.r32(at);
+    c.mem.w32(at, language);
+    original(0x8005_A4F8, c);
+    c.mem.w32(at, kept);
 }
 
 /// Lädt die Spieldaten eines Platzes: Ein Stand von hier geht an seinem Eingang weiter, einer vom Lagerfeuer dort.

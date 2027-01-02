@@ -150,3 +150,167 @@ pub unsafe extern "system" fn Java_io_super7_fragiledreams_SetupActivity_progres
     // SAFETY: aus dem laufenden Aufruf von Java.
     unsafe { to_java(java, &said) }
 }
+
+/// Öffnet die Dateiauswahl (`GameActivity.onUnhandledMessage`). Java legt das Archiv in den Ordner der App und ruft `translation`.
+pub fn ask_for_a_translation() {
+    unsafe extern "C" {
+        fn dlopen(name: *const c_char, how: c_int) -> *mut c_void;
+        fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    // (SDL hat Java geladen; fest gebunden wird es hier nicht.)
+    // SAFETY: die schon geladene Bibliothek, und die Funktion nimmt zwei Zahlen; ab 0x8000 gehören sie der App.
+    unsafe {
+        let sdl = dlopen(c"libSDL3.so".as_ptr(), 2);
+        let send = if sdl.is_null() { sdl } else { dlsym(sdl, c"SDL_SendAndroidMessage".as_ptr()) };
+        if send.is_null() {
+            eprintln!("[mods] SDL_SendAndroidMessage fehlt");
+            return;
+        }
+        let send: extern "C" fn(u32, c_int) -> bool = std::mem::transmute(send);
+        send(0x8001, 0);
+    }
+}
+
+/// `GameActivity.translation(path)`: Das gewählte Archiv liegt dort, und danach braucht es niemand mehr.
+///
+/// # Safety
+/// Nur Java ruft das.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_io_super7_fragiledreams_GameActivity_translation(java: Java, _: *mut c_void, path: *mut c_void) {
+    // SAFETY: ein Text aus dem laufenden Aufruf.
+    let path = PathBuf::from(unsafe { from_java(java, path) });
+    std::thread::spawn(move || {
+        crate::mods::add(&path);
+        let _ = std::fs::remove_file(&path);
+    });
+}
+
+/// Der Bewegungssensor des Geräts selbst, fürs Zielen durch Bewegen ohne Controller. Läuft nur, solange der Menüpunkt an ist.
+pub fn feel_the_tablet() {
+    use std::sync::atomic::Ordering::Relaxed;
+    std::thread::spawn(|| {
+        let mut sensors = None;
+        loop {
+            if crate::aim::GYRO.load(Relaxed) == 0 {
+                if sensors.take().is_some() {
+                    wii_input::device_motion(None);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                continue;
+            }
+            match sensors.get_or_insert_with(Sensors::open) {
+                Some(open) => open.read(),
+                None => {
+                    eprintln!("[steuerung] dieses Gerät hat keinen Bewegungssensor");
+                    return;
+                }
+            }
+        }
+    });
+}
+
+/// `ASensorEvent` der NDK.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SensorEvent {
+    version: i32,
+    sensor: i32,
+    kind: i32,
+    reserved: i32,
+    time: i64,
+    values: [f32; 16],
+    flags: u32,
+    more: [i32; 3],
+}
+
+#[link(name = "android")]
+unsafe extern "C" {
+    fn ASensorManager_getInstanceForPackage(package: *const c_char) -> *mut c_void;
+    fn ASensorManager_getDefaultSensor(manager: *mut c_void, kind: c_int) -> *const c_void;
+    fn ASensorManager_createEventQueue(manager: *mut c_void, looper: *mut c_void, ident: c_int, callback: *const c_void, data: *mut c_void) -> *mut c_void;
+    fn ASensorManager_destroyEventQueue(manager: *mut c_void, queue: *mut c_void) -> c_int;
+    fn ASensorEventQueue_enableSensor(queue: *mut c_void, sensor: *const c_void) -> c_int;
+    fn ASensorEventQueue_setEventRate(queue: *mut c_void, sensor: *const c_void, micros: i32) -> c_int;
+    fn ASensorEventQueue_getEvents(queue: *mut c_void, events: *mut SensorEvent, count: usize) -> isize;
+    fn ALooper_prepare(options: c_int) -> *mut c_void;
+    fn ALooper_pollOnce(timeout: c_int, file: *mut c_int, events: *mut c_int, data: *mut *mut c_void) -> c_int;
+}
+
+struct Sensors {
+    manager: *mut c_void,
+    queue: *mut c_void,
+    weight: [f32; 3],
+    /// Welche Achse des Geräts gerade oben ist: 0 oder 1, und ob sie nach oben zeigt.
+    up: (usize, f32),
+}
+
+const WEIGHT: c_int = 1;
+const TURNING: c_int = 4;
+
+impl Sensors {
+    fn open() -> Option<Sensors> {
+        // SAFETY: Aufrufe der NDK mit ihren eigenen Zeigern; die Schleife gehört diesem Thread, und nur er liest.
+        unsafe {
+            let manager = ASensorManager_getInstanceForPackage(c"io.super7.fragiledreams".as_ptr());
+            if manager.is_null() {
+                return None;
+            }
+            let (weight, turning) = (ASensorManager_getDefaultSensor(manager, WEIGHT), ASensorManager_getDefaultSensor(manager, TURNING));
+            if weight.is_null() || turning.is_null() {
+                return None;
+            }
+            let queue = ASensorManager_createEventQueue(manager, ALooper_prepare(1), 1, std::ptr::null(), std::ptr::null_mut());
+            if queue.is_null() {
+                return None;
+            }
+            for sensor in [weight, turning] {
+                ASensorEventQueue_enableSensor(queue, sensor);
+                ASensorEventQueue_setEventRate(queue, sensor, 5000);
+            }
+            eprintln!("[steuerung] Bewegungssensor des Geräts an");
+            Some(Sensors { manager, queue, weight: [0.0, 9.81, 0.0], up: (0, 1.0) })
+        }
+    }
+
+    fn read(&mut self) {
+        // SAFETY: Ein Ereignis ist nur Zahlen, und es werden höchstens so viele geschrieben, wie Platz ist.
+        let mut events = [unsafe { std::mem::zeroed::<SensorEvent>() }; 16];
+        let got = unsafe {
+            ALooper_pollOnce(50, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+            ASensorEventQueue_getEvents(self.queue, events.as_mut_ptr(), events.len())
+        };
+        let (mut turned, mut count) = ([0.0f32; 3], 0.0f32);
+        for event in events.iter().take(usize::try_from(got).unwrap_or(0)) {
+            match event.kind {
+                WEIGHT => self.weight = [event.values[0], event.values[1], event.values[2]],
+                TURNING => {
+                    turned = [0, 1, 2].map(|i| turned[i] + event.values[i]);
+                    count += 1.0;
+                }
+                _ => {}
+            }
+        }
+        if count == 0.0 {
+            return;
+        }
+        // Oben am Bild ist die Kante, an der das Gewicht zieht. (Liegt es flach, gilt die letzte.)
+        let along = usize::from(self.weight[1].abs() > self.weight[0].abs());
+        if self.weight[along].abs() > 4.0 {
+            self.up = (along, self.weight[along].signum());
+        }
+        let (gyro, accel) = (upright(turned.map(|v| v / count), self.up), upright(self.weight.map(|v| v / 9.81), self.up));
+        wii_input::device_motion(Some(wii_input::motion::Motion { gyro: Some(gyro), accel: Some(accel), touch: None, trackball: false }));
+    }
+}
+
+impl Drop for Sensors {
+    fn drop(&mut self) {
+        // SAFETY: Die Schlange kam von diesem Verwalter.
+        unsafe { ASensorManager_destroyEventQueue(self.manager, self.queue) };
+    }
+}
+
+/// Werte an den Achsen des Geräts, umgerechnet auf das Bild: nach rechts, nach oben, zum Spieler.
+fn upright(v: [f32; 3], (along, sign): (usize, f32)) -> [f32; 3] {
+    if along == 0 { [-sign * v[1], sign * v[0], v[2]] } else { [sign * v[0], sign * v[1], v[2]] }
+}

@@ -6,7 +6,7 @@
 use wii_settings::{Action as Act, Bound, GamepadBind as Pad, InputBind::{Key as K, Mouse as M}, InputSettings, Key, MouseButton, PadButton, PointerSource, Slot::{self, Alt, Main}};
 
 pub fn settings() -> InputSettings {
-    let mut input = InputSettings { pointer_source: PointerSource::Mouse, ..InputSettings::as_in_the_readme() };
+    let mut input = InputSettings { pointer_source: PointerSource::Mouse, motion_pointer: false, touchpad_pointer: false, motion_shake: false, motion_tilt: false, ..InputSettings::as_in_the_readme() };
     let pad: [(Act, Slot, Option<PadButton>); 8] = [
         (Act::Minus, Main, Some(PadButton::Select)),
         (Act::Z, Main, Some(PadButton::LeftTrigger2)),

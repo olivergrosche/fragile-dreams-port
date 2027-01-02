@@ -110,6 +110,12 @@ fn run(line: &str) {
                 crate::aim::push_the_mouse([x, y]);
             }
         }
+        // `dreh 0 -0.5 0`: So schnell (rad/s) dreht sich das Gerät um rechts, oben und zum Spieler; `dreh aus` nimmt den Sensor weg.
+        Some(("dreh", by)) => {
+            let by: Vec<f32> = by.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+            let gyro = <[f32; 3]>::try_from(by).ok();
+            wii_input::device_motion(gyro.map(|gyro| wii_input::motion::Motion { gyro: Some(gyro), accel: Some([0.0, 1.0, 0.0]), touch: None, trackball: false }));
+        }
         Some(("bild", path)) => wii_render::shoot(path.into()),
         _ if line == "home" => crate::remote::HOME.store(true, std::sync::atomic::Ordering::Relaxed),
         _ => match Step::parse(line) {

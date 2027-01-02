@@ -263,8 +263,16 @@ pub mod window {
     }
 
     pub fn choose_image(owner: HWND) -> Option<PathBuf> {
-        let title = wide(t("Fragile Dreams: Wähle dein Disc-Abbild", "Fragile Dreams: choose your disc image"));
-        let filter = wide(&format!("{}\0*.rvz;*.wia;*.wbfs;*.iso;*.ciso\0", t("Wii-Abbilder", "Wii disc images")));
+        choose(owner, t("Fragile Dreams: Wähle dein Disc-Abbild", "Fragile Dreams: choose your disc image"), t("Wii-Abbilder", "Wii disc images"), "*.rvz;*.wia;*.wbfs;*.iso;*.ciso")
+    }
+
+    pub fn choose_translation(owner: HWND) -> Option<PathBuf> {
+        choose(owner, t("Fragile Dreams: Wähle das Archiv der Übersetzung", "Fragile Dreams: choose the archive of the translation"), t("Archive", "Archives"), "*.7z;*.zip")
+    }
+
+    fn choose(owner: HWND, title: &str, kind: &str, files: &str) -> Option<PathBuf> {
+        let title = wide(title);
+        let filter = wide(&format!("{kind}\0{files}\0"));
         let mut file = vec![0u16; 4096];
         let mut ask = OPENFILENAMEW {
             lStructSize: size_of::<OPENFILENAMEW>() as u32,

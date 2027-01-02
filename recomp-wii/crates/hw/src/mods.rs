@@ -40,6 +40,18 @@ pub(crate) struct Layout {
     pub save: Option<SaveFolder>,
 }
 
+/// What the mod in `folder` would do to the disc in `disc`, without turning it on: how many files
+/// it replaces or adds, and whether it keeps a save of its own.
+pub fn would_do(disc: &Path, folder: &Path) -> Result<(usize, bool), String> {
+    let sys = disc.join("sys");
+    let table = std::fs::read(sys.join("fst.bin")).map_err(|e| format!("{}: {e}", sys.join("fst.bin").display()))?;
+    let paths: Vec<String> = Fst::parse(&table).map_err(|e| e.to_string())?.files.into_iter().map(|f| f.path).collect();
+    let boot = std::fs::read(sys.join("boot.bin")).map_err(|e| e.to_string())?;
+    let game_id = String::from_utf8_lossy(boot.get(..6).unwrap_or_default()).into_owned();
+    let applied = riivolution::apply(&[folder.to_path_buf()], &game_id, &paths);
+    Ok((applied.replacements.len() + applied.additions.len(), applied.save.is_some()))
+}
+
 /// The writes into the game's memory the mods make before it starts, in order (none until
 /// the disc is laid out).
 pub fn memory() -> &'static [Memory] {

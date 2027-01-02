@@ -24,6 +24,7 @@ pub const CONTROLS: &[[&str; 6]] = &[
     ["Angreifen, reden, wählen (A)", "Attack, talk, choose (A)", "linke Maustaste, Leertaste", "left button, Space", "A, RB", "A, RB"],
     ["Durch Setos Augen (B halten)", "Through Seto's eyes (hold B)", "rechte Maustaste, Rücktaste", "right button, Backspace", "RT, B", "RT, B"],
     ["Kamera hinter Seto (Z)", "Camera behind Seto (Z)", "Q, mittlere Maustaste", "Q, middle button", "LT, rechten Stick drücken", "LT, right stick pressed"],
+    ["Zeiger zur Mitte", "Pointer to the middle", "", "", "linken Stick drücken", "left stick pressed"],
     ["Ducken (C)", "Crouch (C)", "C, linke Strg-Taste", "C, left Ctrl", "LB, X", "LB, X"],
     ["Tasche, Karte, Waffen, Ich", "Bag, map, weapons, about me", "Tab, M, F, I, Pfeiltasten", "Tab, M, F, I, arrow keys", "Steuerkreuz", "D-pad"],
     ["Fernbedienung ans Ohr", "Remote to the ear", "E", "E", "Y", "Y"],

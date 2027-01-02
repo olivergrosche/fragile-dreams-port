@@ -25,7 +25,7 @@ pub struct Motion {
 
 /// How far the pad turns to take the pointer across the whole picture at speed 1: about as
 /// far as a Wii Remote turns from one edge of a television to the other, seen from a sofa.
-const ACROSS: f32 = 35.0 * std::f32::consts::PI / 180.0;
+pub(crate) const ACROSS: f32 = 35.0 * std::f32::consts::PI / 180.0;
 /// Turning slower than this (radians a second) moves the pointer less than in proportion, and
 /// the slowest hardly at all: a held hand's tremble does not shake the pointer.
 const TREMBLE: f32 = 0.035;

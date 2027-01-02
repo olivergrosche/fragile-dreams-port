@@ -2,6 +2,7 @@
 //! was sie unterscheidet, steht in `theme.rs`. Gezeichnet mit GDI+, in Maßen eines Bildes von 1280 × 720.
 
 use crate::menu::{self, Row};
+use crate::mods;
 use crate::options::Options;
 use crate::setup::{self, Step, window::wide};
 use crate::theme;
@@ -335,6 +336,17 @@ impl Start<'_> {
         }
     }
 
+    /// Nimmt sie an und wählt sie; was daraus wurde, steht unter den Einstellungen.
+    fn translation(&mut self, archive: &Path) {
+        mods::add(archive);
+        if let Some(name) = mods::added() {
+            (self.options.translation, self.options.language) = (name, 0);
+            self.options.save(self.data);
+        }
+        self.page = Page::Settings;
+        self.at = self.items().iter().position(|item| *item == Item::Set(Row::AddTranslation)).unwrap_or(0);
+    }
+
     /// `Some(true)`: spielen, `Some(false)`: beenden.
     fn act(&mut self, item: Item, up: bool) -> Step<Option<bool>> {
         match item {
@@ -345,6 +357,11 @@ impl Start<'_> {
             Item::Image if self.page == Page::Menu => self.go(Page::Choose(String::new())),
             Item::Image => self.choose()?,
             Item::Back => self.go(Page::Menu),
+            Item::Set(Row::AddTranslation) => {
+                if let Some(archive) = setup::window::choose_translation(self.window) {
+                    self.translation(&archive);
+                }
+            }
             Item::Set(row) => {
                 row.change(self.options, up);
                 self.options.save(self.data);
@@ -486,7 +503,7 @@ impl Start<'_> {
             if let Item::Set(row) = item {
                 c.text(row.label(), [LEFT, top], 400.0, font, size, 0, WHITE);
                 c.text(&row.value(self.options), [VALUE_AT - 95.0, top], 190.0, font, size, 1, WHITE);
-                for side in [-1.0_f32, 1.0] {
+                for side in [-1.0_f32, 1.0].into_iter().filter(|_| *row != Row::AddTranslation) {
                     let (x, middle, d) = (VALUE_AT + side * 112.0, y + tall / 2.0, tall * 0.15);
                     c.shape(&[[x, middle], [x - side * d * 1.1, middle - d], [x - side * d * 1.1, middle + d]], if here { WHITE } else { 0x80ff_ffff });
                 }
@@ -607,7 +624,7 @@ impl Start<'_> {
     fn wait(&mut self, canvas: &Canvas, stay: bool) -> Step<bool> {
         let mut pads = wii_input::XInputPads::new();
         // Was beim Öffnen gehalten wird, ist noch keine Wahl.
-        let mut held = [true; 6];
+        let (mut held, mut hold) = ([true; 6], menu::Hold::default());
         let mut shown = (0, "");
         let mut mouse = POINT { x: -1, y: -1 };
         loop {
@@ -621,6 +638,15 @@ impl Start<'_> {
                 }
                 if GetForegroundWindow() == self.window {
                     let now = buttons(&mut pads);
+                    let four = |held: &[bool; 6]| [held[0], held[1], held[2], held[3]];
+                    let again = hold.again(four(&now), four(&held), std::time::Instant::now());
+                    let items = self.items();
+                    let slides = matches!(items.get(self.at), Some(Item::Set(row)) if row.value(self.options).ends_with('%'));
+                    for (event, goes) in [(Event::Up, again[0] && self.at > 0), (Event::Down, again[1] && self.at + 1 < items.len()), (Event::Left, again[2] && slides), (Event::Right, again[3] && slides)] {
+                        if goes {
+                            put(event);
+                        }
+                    }
                     for (i, event) in [Event::Up, Event::Down, Event::Left, Event::Right, Event::Accept, Event::Back].into_iter().enumerate() {
                         if now[i] && !held[i] {
                             put(event);
@@ -647,7 +673,11 @@ impl Start<'_> {
                 changed |= before != (self.page.clone(), self.at) || !matches!(event, Event::Moved(..));
             }
             if let Some(image) = DROPPED.take().filter(|_| self.page != Page::Working) {
-                self.begin(Some(image))?;
+                if mods::is_archive(&image) {
+                    self.translation(&image);
+                } else {
+                    self.begin(Some(image))?;
+                }
                 changed = true;
             }
             if self.work.as_ref().is_some_and(|work| work.is_finished()) && let Some(work) = self.work.take() {

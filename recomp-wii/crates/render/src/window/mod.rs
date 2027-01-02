@@ -956,6 +956,7 @@ impl Menu {
         if (now.framerate_cap, now.framerate_custom, now.vsync) != (was.framerate_cap, was.framerate_custom, was.vsync) {
             self.paced = (now.framerate_cap, now.framerate_custom, now.vsync);
             pace.min_interval = frame_interval(now.framerate_cap, now.framerate_custom, now.vsync, self.refresh_rate, VSYNC_MARGIN);
+            pace.apart = pictures_apart(self.refresh_rate, now.vsync);
         }
         // Dumped frames are the game's own, whatever the settings say; and with frame
         // generation, the swapchain makes the pictures between.
@@ -1056,6 +1057,9 @@ struct Pace {
     traced_shown: Option<u32>,
     /// Another of the game's frames was waiting when the last was taken: drawing holds the game up.
     held_up: bool,
+    /// The next game frame is drawn towards at once, whatever its turn: one more than needed has
+    /// been waiting for a while (see [`Pace::keep_up`]).
+    catch_up: bool,
     /// That count decided the last time (see [`Pace::keep_up`]).
     counted: bool,
     /// How many pictures' cost must fit between game frames for frames between to come back (see
@@ -1097,6 +1101,18 @@ struct Pace {
     split: bool,
     /// When the frame-rate cap next lets a frame be shown.
     next_show: Instant,
+    /// With vsync, the time between two of the screen's pictures; and the moment the one shown last
+    /// was of (see [`Pace::even`]).
+    apart: Option<Duration>,
+    shown_of: Option<Instant>,
+    /// The game's frames come about as fast as the screen shows pictures: none go between them (see
+    /// [`Pace::as_fast_as_the_screen`]).
+    quick: bool,
+    /// When the one before was begun, and how long they have been apart lately, in seconds.
+    begun: Option<Instant>,
+    took: f64,
+    /// How much earlier than it is begun a picture is of, in seconds (see [`Pace::even`]).
+    lag: f64,
     /// The game is fast-forwarded: its frames are drawn as they come, and one is shown about
     /// as often as at its own speed; and when one may next be shown.
     fast: bool,
@@ -1182,6 +1198,7 @@ impl Pace {
             between_traced: None,
             traced_shown: None,
             held_up: false,
+            catch_up: false,
             counted: false,
             before: None,
             current: None,
@@ -1198,6 +1215,12 @@ impl Pace {
             fixed,
             split: false,
             next_show: Instant::now(),
+            apart: None,
+            shown_of: None,
+            quick: false,
+            begun: None,
+            took: 0.0,
+            lag: 0.0,
             fast: false,
             next_fast_show: Instant::now(),
             fast_unshown: false,
@@ -1244,6 +1267,25 @@ impl Pace {
         self.periods.iter().copied().fold(self.period, f64::min)
     }
 
+    /// The time between most of the latest game frames (in a game of 30 frames a second single ones
+    /// come after half that, and [`Pace::steady_period`] took it for one of 60 for 20 frames).
+    fn usual_period(&self) -> f64 {
+        let mut all: Vec<f64> = self.periods.iter().copied().collect();
+        all.sort_by(f64::total_cmp);
+        all.get(all.len() / 2).copied().unwrap_or(self.period)
+    }
+
+    /// The screen has no room for a picture between the game's: a game of 30 frames a second plays
+    /// its films at 60, and on a screen of 60 two pictures of each frame, each waiting for the
+    /// screen, slowed a film to 50 frames a second and left its sound without supply. (A few
+    /// frames in a row say so, or the other: single ones come closer together in the game too.)
+    fn as_fast_as_the_screen(&self) -> bool {
+        let Some(apart) = self.apart.max(self.min_interval) else { return false };
+        let close = |period: &f64| *period < 1.5 * apart.as_secs_f64();
+        let latest = || self.periods.iter().rev().take(QUICK_AFTER);
+        if self.quick { latest().any(close) } else { self.periods.len() >= QUICK_AFTER && latest().all(close) }
+    }
+
     /// Whether drawing keeps up with the game for frames between its own, from what a picture
     /// has cost lately (`cost`, in milliseconds, see [`Renderer::picture_cost`]; `None` where it
     /// is not measured, the card having no timestamps). A game frame that comes while a picture
@@ -1279,12 +1321,23 @@ impl Pace {
         if std::mem::take(&mut self.counted) {
             (self.behind, self.turning, self.again_after) = (false, 0, KEEPS_UP_AGAIN_AFTER);
         }
+        if self.interpolate && self.fixed.is_none() {
+            if self.as_fast_as_the_screen() {
+                (self.quick, self.turning) = (true, 0);
+                return (!std::mem::replace(&mut self.behind, true)).then_some(true);
+            }
+            if std::mem::take(&mut self.quick) {
+                (self.behind, self.turning, self.again_after) = (false, 0, KEEPS_UP_AGAIN_AFTER);
+                return Some(false);
+            }
+        }
         let Some(cost) = cost.filter(|_| self.interpolate && self.fixed.is_none()) else {
             self.turning = 0;
             return std::mem::take(&mut self.behind).then_some(false);
         };
         self.since_turn = self.since_turn.saturating_add(1);
-        let share = f64::from(cost) / 1000.0 / self.steady_period();
+        let slow_game = self.usual_period() > SLOW_GAME;
+        let share = f64::from(cost) / 1000.0 / if slow_game { self.usual_period() } else { self.steady_period() };
         // (Three pictures: the one between, the frame before drawn again as the game made it, and
         // the next. With `probes`, the frame before as often as it was lately: a game frame's
         // pictures are two where no copy is read across frames, as in most scenes. Mokumoku
@@ -1298,15 +1351,34 @@ impl Pace {
         // whose figures have their own margins.)
         let probing = self.probes && self.back_pictures == 4.0 && load <= PROBE_MOST;
         let settling = probing && !self.behind && self.since_turn < PROBE_SETTLE;
-        let turn = !settling && if self.behind { probing || self.back_pictures * share < KEEPS_UP } else { load > KEEPS_UP };
+        // (A game of 30 frames a second leaves the card so much time that it lowers its clock, and what a
+        // picture costs then says nothing of what it can do: 12 ms each at 2560x1440 on a Radeon RX
+        // 7600M XT that showed 60 a second with ease. There only the game waiting for the drawing
+        // counts, and frames between are tried again after the wait.)
+        // (And only if its pictures do not fit: after a hitch one frame of the game stayed in the queue
+        // for good, each taken as the next came, with the game at its full 30 a second and the
+        // pictures even. Taken for falling behind, a tablet that had time to spare went back to 30
+        // every ten seconds. There the picture catches up with the game once instead.)
+        let fits = (2.0 + self.redrawn) * share <= OVERLOADED;
+        if slow_game && !self.behind && self.held_up && fits {
+            self.turning += 1;
+            if self.turning >= FALLS_BEHIND_AFTER {
+                (self.turning, self.catch_up) = (0, true);
+                self.leads.clear();
+            }
+            return None;
+        }
+        let turn = if slow_game { self.behind || self.held_up } else { !settling && if self.behind { probing || self.back_pictures * share < KEEPS_UP } else { load > KEEPS_UP } };
         self.turning = if turn { self.turning + 1 } else { 0 };
         // (Three pictures that take the whole time between game frames hold the game up at once;
         // that they take most of it, as in Cosmic Cove's pool, 12.9 ms of 16.7, only if it stays so:
         // diving in, the figure went over the line and back four times, 175 pictures a second
         // and 60 by turns.)
         let wait = if self.behind {
-            self.again_after
-        } else if load > OVERLOADED {
+            // (A slow game may only have had frames in hand after a stall, as a menu opens: half a
+            // second drains them, and longer only where it is soon held up again.)
+            if slow_game { self.again_after / 8 } else { self.again_after }
+        } else if slow_game || load > OVERLOADED {
             FALLS_BEHIND_AFTER
         } else {
             FALLS_BEHIND_SLOWLY
@@ -1385,6 +1457,46 @@ impl Pace {
         self.min_interval.max(self.between_traced.filter(|_| self.interpolate && !self.behind && !self.fast))
     }
 
+    /// The moment the picture about to be drawn is of. The screen shows pictures evenly apart, but
+    /// drawing each is begun some milliseconds sooner or later: placed by that, the pictures of a
+    /// game of 30 frames a second were, for seconds on end, almost the one before and then a
+    /// whole game frame further, and moved as if there were none between. So with vsync each is
+    /// a step after the last, as long as the pictures have been apart lately (a card that does not
+    /// fill a screen of 120 a second shows 76), drawn slowly towards when it was begun.
+    fn even(&mut self, begun: Instant) -> Instant {
+        let Some(least) = self.apart.filter(|_| !pace_raw()) else { return begun };
+        let least = least.as_secs_f64();
+        if let Some(took) = self.begun.replace(begun).map(|last| begun.saturating_duration_since(last).as_secs_f64()).filter(|&took| took < 0.1) {
+            self.took = if self.took > 0.0 { 0.95 * self.took + 0.05 * took } else { took };
+        }
+        // (The screen's own step as long as nearly every one of its pictures is filled: the average
+        // wavers, and the longer of the two would be a little too long most of the time.)
+        let apart = Duration::from_secs_f64(if self.took > 1.1 * least { self.took } else { least });
+        let begun = shifted(begun, -self.lag);
+        let at = match self.shown_of.map(|last| last + apart) {
+            Some(next) => {
+                let off = ahead(begun, next);
+                let most = 1.5 * apart.as_secs_f64();
+                // (After a stall, or where the screen leaves pictures out, it starts afresh.)
+                if off.abs() > most { begun } else { shifted(next, 0.05 * off) }
+            }
+            None => begun,
+        };
+        // Where the screen's pictures fall in the game's frames is chance: where the last of a frame's is
+        // past its end, it is held there, and the next goes too far. So all are moved a little,
+        // until they fit.
+        let into = ahead(at, self.arrived);
+        if into > self.period && into < 1.5 * self.period {
+            self.lag += 0.1 * (into - self.period);
+        } else if into < 0.0 && into > -0.5 * self.period {
+            self.lag += 0.1 * into;
+        }
+        let most = apart.as_secs_f64();
+        self.lag = self.lag.clamp(-most, most);
+        self.shown_of = Some(at);
+        at
+    }
+
     /// A frame was shown: the next may be one interval of the cap after this one was due, so
     /// waking a little late does not lower the frame rate; after a stall it starts afresh.
     fn shown_now(&mut self) {
@@ -1393,6 +1505,33 @@ impl Pace {
         let next = self.next_show + min;
         self.next_show = if next + min < now { now + min } else { next };
     }
+}
+
+/// See [`Pace::apart`].
+fn pictures_apart(refresh_rate: Option<u32>, vsync: wii_settings::Vsync) -> Option<Duration> {
+    refresh_rate.filter(|&hz| hz > 0 && vsync != wii_settings::Vsync::Off).map(|hz| Duration::from_secs_f64(1.0 / f64::from(hz)))
+}
+
+/// How much later `a` is than `b`, in seconds.
+fn ahead(a: Instant, b: Instant) -> f64 {
+    a.saturating_duration_since(b).as_secs_f64() - b.saturating_duration_since(a).as_secs_f64()
+}
+
+fn shifted(at: Instant, by: f64) -> Instant {
+    let far = Duration::from_secs_f64(by.abs());
+    if by < 0.0 { at.checked_sub(far).unwrap_or(at) } else { at + far }
+}
+
+/// Development aids: `WII_PACE_LOG` says of every picture shown how far between two game frames it
+/// is, and `WII_PACE_RAW` leaves [`Pace::even`] out, to compare.
+fn pace_log() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("WII_PACE_LOG").is_some())
+}
+
+fn pace_raw() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("WII_PACE_RAW").is_some())
 }
 
 /// The time between game frames is taken to be within these, in seconds.
@@ -1413,6 +1552,10 @@ const FAST_SHOW: Duration = Duration::from_millis(15);
 /// The time between game frames to start from: the console's 60 a second.
 const GAME_PERIOD: f64 = 1.0 / 60.0;
 
+/// A game whose frames are further apart than this (30 a second, say) is a slow one (see
+/// [`Pace::keep_up`]).
+const SLOW_GAME: f64 = 1.0 / 45.0;
+
 /// Frame interpolation is left (see [`Pace::keep_up`]) where three pictures take more than this
 /// share of the time between game frames for this many game frames in a row, and taken up again
 /// where four take less for this many ([`TRACED_BACK`], [`TRACED_SOME_BACK`] while path tracing).
@@ -1424,6 +1567,8 @@ const OVERLOADED: f64 = 1.0;
 const FALLS_BEHIND_SLOWLY: u32 = 120;
 /// How many game frames back [`Pace::keep_up`] looks for the game's own pace.
 const PERIODS: usize = 20;
+/// So many game frames in a row decide [`Pace::as_fast_as_the_screen`].
+const QUICK_AFTER: usize = 5;
 /// Where every picture shown is traced, frames between come back where three fit in this much
 /// less than they are left at: a picture drawn as it came costs as much as one between, and four
 /// never fit again (path tracing with no upscaler, or Ray Reconstruction as it was, every picture
@@ -1723,6 +1868,7 @@ impl App {
                         self.pace.held_up = waiting() > 0;
                         let received = Instant::now();
                         let start = self.pace.start_time(&frame, received);
+                        let start = if std::mem::take(&mut self.pace.catch_up) { received } else { start };
                         (Arc::new(frame), start, received)
                     }
                     Err(_) => break,
@@ -1763,6 +1909,9 @@ impl App {
             if shows(&frame) && !self.pace.split && !self.pace.fast && !self.in_vr {
                 let cost = self.renderer.picture_cost();
                 match self.pace.keep_up(cost) {
+                    Some(true) if self.pace.quick => {
+                        eprintln!("[pace] the game's frames come as fast as the screen shows them: none go between them (game frame {})", frame.number)
+                    }
                     Some(true) if self.pace.traced_shown.is_some() && most < 2 => {
                         eprintln!("[pace] path traced, and the screen shows one picture of a game frame: its frames are shown as they come")
                     }
@@ -1923,6 +2072,7 @@ impl App {
             self.pace.shown_now();
         }
         let pace = &mut self.pace;
+        let at = if show && pace.fixed.is_none() { pace.even(at) } else { at };
         let Some(current) = pace.current.as_ref() else { return };
         pace.drawn = true;
         if !show {
@@ -1938,6 +2088,9 @@ impl App {
             (Some(_), Some(p), None) if !p.cut => (at.saturating_duration_since(pace.arrived).as_secs_f64() / pace.period).min(1.0) as f32,
             _ => 1.0,
         };
+        if pace_log() {
+            eprintln!("[pace-log] frame {} t {t:.3} now {:.1} at {:.1}", current.number, pace.arrived.elapsed().as_secs_f64() * 1000.0, at.saturating_duration_since(pace.arrived).as_secs_f64() * 1000.0);
+        }
         // A fixed share draws the frame once.
         pace.settled = pace.fixed.is_some();
         pace.exact = t >= 1.0;
@@ -2898,6 +3051,7 @@ fn finish_create(
     // With frame generation the swapchain makes the pictures between the game's: not
     // FaceShip's own interpolation too.
     let mut pace = pace;
+    pace.apart = pictures_apart(refresh_rate, settings.vsync);
     pace.probes = pace_probes(std::env::var(PACE_PROBES_ENV).ok().as_deref());
     #[cfg(target_os = "android")]
     eprintln!(
@@ -3064,19 +3218,17 @@ mod tests {
             pace.came_behind(Some(start + Duration::from_millis(100) * n / 3));
         }
         assert!((pace.period - 1.0 / 30.0).abs() < 0.001);
-        // (Once its last frames at 60 a second are far enough back.)
-        for _ in 1..pace.again_after + PERIODS as u32 - 1 {
-            assert_eq!(pace.keep_up(Some(6.0)), None);
-        }
-        assert_eq!(pace.keep_up(Some(6.0)), Some(false));
+        // (Once most of its latest frames are 30 a second, and after the shorter wait of a slow game.)
+        let came = (1..100).find(|_| pace.keep_up(Some(6.0)) == Some(false)).unwrap();
+        assert!((pace.again_after / 8..=pace.again_after / 8 + PERIODS as u32).contains(&came), "{came}");
         // (Not from a stall, nor going back.)
         pace.came_behind(Some(start + Duration::from_secs(5)));
         pace.came_behind(Some(start + Duration::from_secs(4)));
         assert!((pace.period - 1.0 / 30.0).abs() < 0.001);
         pace.period = GAME_PERIOD;
         // A game held up by the drawing has a frame a field late every few: that is not its pace,
-        // and what does not fit is given up all the same.
-        for n in 0..FALLS_BEHIND_SLOWLY {
+        // and what does not fit is given up all the same. (Once most of its latest frames are 60 a second.)
+        for n in 0..FALLS_BEHIND_SLOWLY + PERIODS as u32 {
             pace.period = if n % 5 == 4 { 2.0 * GAME_PERIOD } else { GAME_PERIOD };
             pace.keep_up(Some(5.1));
         }
@@ -3437,4 +3589,89 @@ mod tests {
         }
     }
 
+}
+
+#[cfg(test)]
+mod even_tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_game_with_a_frame_left_waiting_is_caught_up_with_and_not_given_up() {
+        let mut pace = Pace::new(true, None, None);
+        (pace.period, pace.held_up) = (1.0 / 30.0, true);
+        let ran: Vec<bool> = (0..FALLS_BEHIND_AFTER).map(|_| { assert_eq!(pace.keep_up(Some(9.3)), None); pace.catch_up }).collect();
+        assert!(ran.iter().rev().skip(1).all(|&up| !up) && pace.catch_up && !pace.behind);
+        // Single frames after half the time change nothing.
+        pace.held_up = false;
+        for n in 0..200 {
+            pace.period = if n % 15 == 0 { 1.0 / 60.0 } else { 1.0 / 30.0 };
+            assert_eq!(pace.keep_up(Some(9.7)), None, "{n}");
+        }
+        // Pictures that do not fit are given up.
+        let mut pace = Pace::new(true, None, None);
+        (pace.period, pace.held_up) = (1.0 / 30.0, true);
+        assert!((0..FALLS_BEHIND_AFTER).filter_map(|_| pace.keep_up(Some(20.0))).eq([true]) && pace.behind);
+    }
+
+    #[test]
+    fn none_go_between_the_frames_of_a_film_as_fast_as_the_screen() {
+        let mut pace = Pace::new(true, None, None);
+        pace.apart = Some(Duration::from_secs_f64(1.0 / 60.0));
+        let mut run = |pace: &mut Pace, period: f64, count: usize| (0..count).filter_map(|_| { pace.period = period; pace.keep_up(Some(1.0)) }).collect::<Vec<_>>();
+        assert_eq!(run(&mut pace, 1.0 / 30.0, 50), []);
+        // Two frames close together are no film.
+        assert_eq!(run(&mut pace, 1.0 / 60.0, 2), []);
+        assert_eq!(run(&mut pace, 1.0 / 30.0, 10), []);
+        assert_eq!((run(&mut pace, 1.0 / 60.0, 50), pace.quick), (vec![true], true));
+        assert_eq!((run(&mut pace, 1.0 / 30.0, 50), pace.behind), (vec![false], false));
+        // A screen of 120 a second has room between them.
+        pace.apart = Some(Duration::from_secs_f64(1.0 / 120.0));
+        assert_eq!(run(&mut pace, 1.0 / 60.0, 50), []);
+    }
+
+    #[test]
+    fn the_pictures_come_to_fit_in_the_games_frames() {
+        // Each game frame is there 3 ms after the screen's picture that should be its first.
+        let ms = |t: f64| Duration::from_secs_f64(t / 1000.0);
+        let mut pace = Pace::new(true, None, None);
+        (pace.apart, pace.period) = (Some(ms(1000.0 / 60.0)), 1.0 / 30.0);
+        let start = Instant::now();
+        let mut shown = Vec::new();
+        for n in 0..1200_u32 {
+            let begun = start + ms(f64::from(n) * 1000.0 / 60.0);
+            let frame = n.saturating_sub(1) / 2;
+            pace.arrived = start + ms(f64::from(frame) * 1000.0 / 30.0 + 3.0);
+            let at = pace.even(begun);
+            shown.push(f64::from(frame) + (at.saturating_duration_since(pace.arrived).as_secs_f64() / pace.period).min(1.0));
+        }
+        let steps: Vec<f64> = shown.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(steps[900..].iter().all(|step| (step - 0.5).abs() < 0.05), "{:?}", &steps[900..920]);
+    }
+
+    #[test]
+    fn pictures_go_on_evenly_however_unevenly_they_are_begun() {
+        let ms = |t: f64| Duration::from_secs_f64(t / 1000.0);
+        let mut pace = Pace::new(true, None, None);
+        pace.apart = Some(ms(1000.0 / 60.0));
+        let start = Instant::now();
+        let mut last = pace.even(start);
+        for n in 1..200 {
+            // Begun in turns 6 ms early and 6 ms late.
+            let begun = start + ms(f64::from(n) * 1000.0 / 60.0 + 20.0) - ms(if n % 2 == 0 { 14.0 } else { 26.0 });
+            let at = pace.even(begun);
+            let step = (at - last).as_secs_f64() * 1000.0;
+            assert!((step - 1000.0 / 60.0).abs() < 1.0, "{n}: {step}");
+            last = at;
+        }
+        // On a faster screen than the card fills, by the pictures there are.
+        let mut pace = Pace::new(true, None, None);
+        pace.apart = Some(ms(1000.0 / 120.0));
+        let steps: Vec<f64> = (0..300).map(|n| pace.even(start + ms(f64::from(n) * 13.0))).collect::<Vec<_>>().windows(2).map(|w| (w[1] - w[0]).as_secs_f64() * 1000.0).collect();
+        assert!(steps[100..].iter().all(|step| (step - 13.0).abs() < 0.5), "{steps:?}");
+        let mut pace = Pace::new(true, None, None);
+        pace.apart = Some(ms(1000.0 / 60.0));
+        let last = pace.even(start);
+        // After a stall it starts afresh.
+        assert!(ahead(pace.even(last + ms(200.0)), last + ms(200.0)).abs() < 1e-3);
+    }
 }

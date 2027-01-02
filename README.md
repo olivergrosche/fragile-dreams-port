@@ -18,9 +18,11 @@ translated on your own device. This project is not connected with Bandai Namco, 
   save. You start again at the last entrance of the place you were in
 - **More experience** for each beaten enemy (2 to 16 times), if you want
 - **Search help**: bars that show how loud the thing you search by ear is, if you want
+- **Smoother motion**, if you want: 60 pictures a second instead of the game's 30 (see [below](#smoother-motion))
 - Double game speed, if you want
 - The file with your saves is copied when it has changed, at each start and before each "Save now". Ten copies are kept
-- The game in German if your system is German, otherwise in English; the port's own menu too
+- The game in English, German, French or Japanese, as your system is set or as you choose in the port's menu. The port's own menu is in
+  German or English
 
 On Windows a start window comes first, with the settings and the controls; it can be turned off. In the game, the settings are in the menu: `F2`, both sticks held pressed, or the ≡ button on Android.
 
@@ -33,7 +35,7 @@ Tried so far:
 - The first boss and the first jellyfish, dying, going on, changing weapons
 - Hide-and-seek by ear, all three rounds
 - Saving at the campfire and with "Save now", and loading both
-- It runs at 30 pictures a second, like the original
+- It runs at 30 pictures a second, like the original, or shows 60 with "Smoother motion"
 
 | | Tried on |
 | --- | --- |
@@ -56,7 +58,9 @@ Known limits:
 - About 7 GB of free space
 - A disc image of the **European** version, game code `R2GP99`, as `.rvz` or `.wia`
 
-The American and Japanese versions do not work: their images are refused.
+The American and Japanese versions do not work: their images are refused. So are translations made from them, such as the Brazilian
+Portuguese one of Projeto New Dreams, which is made from the American version. Translations for the European version can work, see
+[Translations by fans](#translations-by-fans).
 
 `.iso`, `.wbfs` and `.ciso` images are encrypted. [Dolphin](https://dolphin-emu.org) converts them
 to `.rvz` ("Convert File"). Or put your console's common key into the folder `data` as
@@ -88,7 +92,7 @@ program: the game, your saves (`nand`, copies in `sicherung`), the settings (`op
 | Remote to the ear: your companion speaks | E | Y |
 | + | Escape, Enter | Menu |
 | − | N | View |
-| The port's menu | F2 | both sticks, held for a second |
+| The port's menu | F2 | both sticks, held for a second; HOME on a real Wii Remote |
 
 ### Free running and shooter aiming
 
@@ -98,6 +102,35 @@ Two switches in the port's menu, both off at first. They work with keyboard and 
   also walk while you look through his eyes.
 - **Shooter aiming**: the right stick, the mouse or a swipe turns the camera, the lamp and Seto together, up and down too. The camera
   looks over his right shoulder, and the light stays in the middle of the picture.
+
+**Gyro aiming** is a third entry, off at first: turn and tilt the gamepad (on Android also the tablet itself) to aim, only in first person or
+always, with its own speed. With "Always" it also moves the pointer in the game's menus. Press the left stick to put the pointer back in
+the middle. It needs a gamepad with motion sensors, such as the DualSense; Xbox gamepads have none. On Windows it also needs
+`SDL3.dll`, which is in the zip, beside the program. A player has tried it with a DualSense, by cable and Bluetooth, and with a
+Steam Controller, for which a speed of 60 to 70 % suits better.
+
+### Smoother motion
+
+The game makes 30 pictures a second. With "Smoother motion" in the port's menu, off at first, the port works out the pictures between them from
+how the camera and the figures move, for as many as your screen shows on Windows and for 60 on Android. The game itself goes on at its own
+speed. Controls may answer a little later with it. It does nothing at double game speed.
+
+It is new. Tried: walking, turning the camera, menus and the opening film. Not tried: fights and the later films. On our tablet it
+dips below 60 in large places.
+
+### Translations by fans
+
+The port can use translations made for [Riivolution](https://wiibrew.org/wiki/Riivolution) and the **European** version. None is included:
+get it from the people who made it, as a `.7z` or `.zip`, and leave it packed.
+
+- **Windows**: in the start window, "Settings", "Add a translation …". Or drop the archive on the window.
+- **Android**: in the port's menu in the game, "Add a translation …", then start the game again.
+
+It is then an entry under "Language", after the languages of the disc. Your game files and saves stay as they are. To remove one on Windows,
+delete its folder in `data/translations`. A translation that changes the game's code itself is used only in part.
+
+Tried with the Spanish translation 1.1 by [Tío Víctor](https://tiovictor.romhackhispano.org/fragile-dreams-farewell-ruins-of-the-moon/):
+title, menus, map, the first subtitles, loading and saving on Windows; title and loading on Android. We have not played it through.
 
 ### A real Wii Remote (Windows)
 
