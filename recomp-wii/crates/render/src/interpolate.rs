@@ -836,19 +836,54 @@ fn projection(frame: &Frame, d: &Draw) -> Option<[u32; 7]> {
     Some(std::array::from_fn(|i| regs[PROJECTION.start + i]))
 }
 
-/// Two flat draws (menus, counters, pointers) are further from one another than [`FLAT_NEAR`].
-fn apart_on_the_screen(a: &Frame, da: &Draw, b: &Frame, db: &Draw) -> bool {
-    let (Some(pa), Some(pb)) = (projection(a, da), projection(b, db)) else { return false };
-    if pa[6] == 0 || pb[6] == 0 {
-        return false;
-    }
-    let (Some(ma), Some(mb)) = (position(a, da), position(b, db)) else { return false };
-    // (Across and up the screen, which are 2 wide: a flat projection's scales, and where it puts the
-    // middle. Another Code: R draws its picture in two halves, every flat piece in both, with the same
-    // matrix and the middle moved: a new ring in one half was taken for the old one in the other.)
+/// How far two flat draws (menus, counters, pointers) are from one another on the screen, which is 2
+/// wide and high; none where either is not flat.
+fn apart_on_the_screen(a: &Frame, da: &Draw, b: &Frame, db: &Draw) -> Option<f32> {
+    let (pa, pb) = (projection(a, da).filter(|p| p[6] != 0)?, projection(b, db).filter(|p| p[6] != 0)?);
+    let (ma, mb) = (position(a, da)?, position(b, db)?);
+    // (Across and up the screen: a flat projection's scales, and where it puts the middle. Another
+    // Code: R draws its picture in two halves, every flat piece in both, with the same matrix and the
+    // middle moved: a new ring in one half was taken for the old one in the other.)
     let on_screen = |m: &Rows, p: &[u32; 7], row: usize, scale: usize| m[row][3] * f32::from_bits(p[scale]) + f32::from_bits(p[scale + 1]);
     let along = |row: usize, scale: usize| on_screen(&mb, &pb, row, scale) - on_screen(&ma, &pa, row, scale);
-    !(along(0, 0).hypot(along(1, 2)) <= FLAT_NEAR)
+    Some(along(0, 0).hypot(along(1, 2)))
+}
+
+/// A button is three flat pieces drawn one after the other: its middle and its two ends. While it lights
+/// up, a bright one and a dark one lie at the same place, with the same picture for their middles: the
+/// bright middle went with the dark one before, its ends with the bright ones, and a gap opened at
+/// either side of it. So a piece goes with what was drawn next to what its neighbour goes with, and
+/// with none where its neighbours are new.
+fn keep_pieces_together(a: &Frame, b: &Frame, match_of: &mut [Option<usize>]) {
+    let flat = |f: &Frame, i: usize| (i < f.commands.len()).then(|| draw(f, i)).flatten().and_then(|d| Some((projection(f, d).filter(|p| p[6] != 0)?, position(f, d)?, key(d, true))));
+    let found = match_of.to_vec();
+    let mut before = None;
+    let mut here = flat(b, 0);
+    for j in 0..b.commands.len() {
+        let after = flat(b, j + 1);
+        if let Some((projection, place, kind)) = &here {
+            // Parts of one thing: of one size, at one height, with different pictures.
+            let together = |other: &Option<([u32; 7], Rows, Key)>| {
+                other.as_ref().is_some_and(|(p, m, k)| p == projection && k != kind && m[1] == place[1] && m[0][..3] == place[0][..3])
+            };
+            let beside = [(together(&after), j + 1, -1), (together(&before), j.wrapping_sub(1), 1)];
+            let beside = || beside.iter().filter(|(part, ..)| *part);
+            let next_to = beside().find_map(|&(_, n, back)| found[n]?.checked_add_signed(back).filter(|&i| flat(a, i).is_some_and(|(_, _, k)| k == *kind)));
+            if next_to.is_some() {
+                match_of[j] = next_to;
+            } else if let Some(i) = match_of[j]
+                && beside().next().is_some()
+                && beside().all(|&(_, n, back)| {
+                    let was = i.checked_add_signed(-back).and_then(|i| flat(a, i));
+                    found[n].is_none() && was.is_none_or(|(_, _, k)| flat(b, n).is_none_or(|(_, _, now)| k != now))
+                })
+            {
+                // (Its neighbours are new, and what it was found to go with had others.)
+                match_of[j] = None;
+            }
+        }
+        before = std::mem::replace(&mut here, after);
+    }
 }
 
 /// The camera most of the scene is drawn with: how it moved between two frames, and its
@@ -1025,13 +1060,13 @@ impl Pairing {
         let mut n = 0;
         pairs.retain(|&(i, j)| {
             n += 1;
-            n <= sure || !draw(a, i).zip(draw(b, j)).is_some_and(|(da, db)| apart_on_the_screen(a, da, b, db))
+            n <= sure || !draw(a, i).zip(draw(b, j)).and_then(|(da, db)| apart_on_the_screen(a, da, b, db)).is_some_and(|apart| !(apart <= FLAT_NEAR))
         });
-
         let mut match_of: Vec<Option<usize>> = vec![None; b.commands.len()];
         for (i, j) in pairs {
             match_of[j] = Some(i);
         }
+        keep_pieces_together(a, b, &mut match_of);
         let mut pairing = Pairing { draws: vec![DrawJobs::default(); b.commands.len()], camera: view.as_ref().map(|v| v.motion), ..Default::default() };
         let mut jobs: HashMap<Job, Option<u32>> = HashMap::default();
         let mut bones: HashMap<(u32, u32, bool), Bones> = HashMap::default();
@@ -2111,6 +2146,38 @@ pub(crate) mod tests {
         let matched = |a: &Frame, b: &Frame| Pairing::new(a, b, None).matched;
         assert_eq!(matched(&half(1, 0.99), &half(2, 0.99)), 1, "in the same half");
         assert_eq!(matched(&half(1, 0.99), &half(2, -0.99)), 0, "in the other half");
+    }
+
+    #[test]
+    fn the_middle_of_a_button_goes_with_its_ends() {
+        // Pieces: picture, place across, size. The middles of a bright and a dark button are alike.
+        let menu = |pieces: &[(u64, f32, f32)]| {
+            let mut f = frame(&pieces.iter().map(|p| (0, p.1)).collect::<Vec<_>>());
+            for (i, p) in pieces.iter().enumerate() {
+                let Command::Draw(d) = &mut f.commands[i] else { unreachable!() };
+                d.textures[0].id = p.0;
+                let (regs, at) = (d.blocks.xf_regs as usize, d.blocks.matrices as usize);
+                let d = d.clone();
+                let row = position_row(&f, &d);
+                f.consts[regs + PROJECTION_TYPE] = 1;
+                f.consts[regs + PROJECTION.start] = (2.0f32 / 640.0).to_bits();
+                f.consts[regs + PROJECTION.start + 2] = (2.0f32 / 480.0).to_bits();
+                f.consts[at + 4 * row] = p.2.to_bits();
+            }
+            f
+        };
+        let (bright, dark) = (|x: f32, s: f32| [(1, x, s), (2, x + 72.0 * s, s)], |x: f32, s: f32| [(1, x, s), (3, x + 72.0 * s, s)]);
+        // (Five such buttons: more like middles than are paired in order.)
+        let menus = |size: f32| menu(&(0..5).flat_map(|n| [bright(200.0 * n as f32, size), dark(200.0 * n as f32, 1.0)].concat()).collect::<Vec<_>>());
+        let (a, b) = (menus(1.05), menus(1.02));
+        let pairing = Pairing::new(&a, &b, None);
+        for j in (0..20).step_by(4) {
+            assert!(pairing.draws[j].matrices.is_some() && pairing.draws[j + 1].matrices.is_some(), "{j}: both on their way");
+            assert!(pairing.draws[j + 2].matrices.is_none() && pairing.draws[j + 3].matrices.is_none(), "{j}: the dark one stands still");
+        }
+        // A new button: its middle has the dark one before at its place, its end none.
+        let pairing = Pairing::new(&menu(&dark(0.0, 1.0)), &menu(&[bright(0.0, 1.02), dark(0.0, 1.0)].concat()), None);
+        assert!(pairing.draws[..2].iter().all(|d| d.matrices.is_none()), "both where they are");
     }
 
     #[test]

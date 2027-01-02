@@ -1928,7 +1928,9 @@ impl App {
                 }
             }
             let pace = &mut self.pace;
-            if !pace.interpolate || !shows(&frame) || pace.split || pace.fast || pace.behind {
+            // (Nor is one drawn more than once that copies what the one before left.)
+            let once = pace.interpolate && crate::exact::copies_what_was_left(pace.current.as_deref(), &frame);
+            if !pace.interpolate || !shows(&frame) || pace.split || pace.fast || pace.behind || once {
                 self.renderer.log_arrival(&frame, received, Duration::ZERO);
                 let pace = &mut self.pace;
                 // A whole game frame: it shows, and follows no part of itself.

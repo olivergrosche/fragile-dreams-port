@@ -48,6 +48,31 @@ pub fn needed(current: &Frame, next: &Frame) -> bool {
     !cleared_at_end(current) && !painted_over_first(next)
 }
 
+/// Whether `frame` begins by copying what the frame before it left in the framebuffer. Drawn a second
+/// time it would copy what it left there itself: Fragile Dreams takes the picture behind a menu so, in
+/// the one frame that opens it, which clears at its end, and the picture was black.
+pub fn copies_what_was_left(before: Option<&Frame>, frame: &Frame) -> bool {
+    let first = frame.commands.iter().find_map(|c| match c {
+        Command::CopyToTexture(_) => Some(true),
+        Command::Clear(clear) if clear.clear_color && shown_whole(frame, clear.rect) => Some(false),
+        Command::Draw(_) | Command::Present { .. } => Some(false),
+        _ => None,
+    });
+    let cleared = |f: &Frame| {
+        let last = f.commands.iter().rev().find(|c| !matches!(c, Command::Present { .. } | Command::ReadCopy(_)));
+        matches!(last, Some(Command::Clear(clear)) if clear.clear_color && shown_whole(f, clear.rect))
+    };
+    first == Some(true) && !before.is_some_and(cleared)
+}
+
+/// Whether `rect` covers the picture the frame shows.
+fn shown_whole(frame: &Frame, rect: wii_gx::frame::Rect) -> bool {
+    frame.commands.iter().all(|c| match c {
+        Command::Present { source, .. } => rect.x <= source.x && rect.y <= source.y && rect.x + rect.width >= source.x + source.width && rect.y + rect.height >= source.y + source.height,
+        _ => true,
+    })
+}
+
 /// Whether `next` writes all of the framebuffer's colour, alpha and depth before anything reads
 /// what was there: a clear of it all, or draws over the whole picture that write what they write
 /// whatever is there (no blending or logic operation, a depth test that always passes, no alpha
@@ -215,6 +240,24 @@ mod tests {
         let mut unused = Frame::default();
         unused.commands = vec![copy(99), clear()];
         assert!(!needed(&unused, &next));
+    }
+
+    #[test]
+    fn a_frame_that_copies_what_the_one_before_left_is_drawn_once() {
+        let present = || Command::Present { source: Rect { x: 0, y: 0, width: 640, height: 448 }, filter: Default::default(), gamma: 1.0 };
+        let clear = || Command::Clear(Clear { rect: Rect { x: 0, y: 0, width: 640, height: 448 }, color: [0; 4], clear_color: true, clear_alpha: true, depth: Some(1.0) });
+        let of = |commands: Vec<Command>| { let mut f = Frame::default(); f.commands = commands; f };
+        let (left, cleared) = (of(vec![clear(), copy(13), present()]), of(vec![clear(), copy(13), present(), clear()]));
+        let opens = of(vec![copy(14), copy(15), present(), clear()]);
+        assert!(copies_what_was_left(Some(&left), &opens));
+        assert!(copies_what_was_left(None, &opens));
+        // Nothing was left, or it is cleared or drawn first.
+        assert!(!copies_what_was_left(Some(&cleared), &opens));
+        assert!(!copies_what_was_left(Some(&left), &of(vec![clear(), copy(14), present()])));
+        let mut drawn = Frame::default();
+        let first = draw(&mut drawn, 1);
+        drawn.commands = vec![first, copy(14), present()];
+        assert!(!copies_what_was_left(Some(&left), &drawn));
     }
 
     #[test]
